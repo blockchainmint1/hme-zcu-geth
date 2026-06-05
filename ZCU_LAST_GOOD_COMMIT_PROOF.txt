@@ -1,0 +1,4 @@
+commit=0060dcca0fb2ece1f55950497d7156fe87028ca9
+subject=Fix ZCU batch header retarget validation
+author=GamEd Dev <gamed@gamed.dev>
+date=2026-05-26T19:07:18+00:00

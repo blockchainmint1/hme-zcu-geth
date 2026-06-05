@@ -1,0 +1,38 @@
+ZCU last-good geth source clean export
+
+Export method:
+  git archive exact commit from /root/EVM/go-ethereum
+
+Original source repo:
+  /root/EVM/go-ethereum
+
+Branch at time of export:
+  phase4-auxpow-merged-mining
+
+Exact commit:
+  0060dcca0fb2ece1f55950497d7156fe87028ca9
+
+Commit subject:
+  Fix ZCU batch header retarget validation
+
+Used for:
+  ZCU mainnet rebuild deployed to node1, node2, node3, and production pool node.
+
+Known deployed binary sha256:
+  50e5f657d0a081cb19c56e7488b31c5daa80b2b75d0ad0af6a127167698bff77
+
+Known mainnet genesis sha256:
+  ca0c93c7e2777ef59b6fc3546c1c5f4ab917e856e6a0bc6a59e84e0bae3e0c8e
+
+Mainnet required coinbase:
+  0xe3Aa1b921b0865E4092EB2CE2672Fcac3990Bdfe
+
+Required coinbase activation height:
+  1
+
+Created UTC:
+  2026-06-05T01:15:41+00:00
+
+Important:
+  This folder is a clean commit export, not a git working tree.
+  It is meant to remove branch ambiguity.
