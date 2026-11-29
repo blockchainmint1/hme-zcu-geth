@@ -39,8 +39,8 @@ This repository is the owner-selected home for **ZCU chain development, source r
 | Existing source baseline | Geth-derived 1.10.26 code; baseline commit `a877cbb27062ff7f42f8336075a911d1dc18ed4b` |
 | Combined network candidate | **Review2**: per-chain wallet/reward/spacing configuration, padded LWMA-1, single-child commitments, and bounded header data |
 | Network access decision | **Open public peering** selected by the owner; review2 removes certificate gating and ignores legacy certificate flags |
-| Audit remediation | Implemented in the review2 patch with nine-package tests, clean reproduction, and real private Scrypt imports; **awaiting independent review** |
-| Release and rollout | **On hold**; requires exact-patch approval, historical/public sync, real Yiimp rehearsal, operator policy changes, and separate approval |
+| Audit remediation | **Approved as the release-candidate code baseline** at commit `6a857f80`; nine-package tests, clean reproduction, real private Scrypt imports, and a full 68,487-block historical replay all passed |
+| Release and rollout | **On hold**; code baseline approved, so what remains is operational: real Yiimp rehearsal, open two-node sync, height-aware confirmations, source integration, and a coordinated rollout |
 
 The review2 candidate must **not** be deployed from this branch. Passing private tests do not establish production safety, live-pool compatibility, or approval for a new activation.
 
@@ -49,6 +49,8 @@ The review2 candidate must **not** be deployed from this branch. Passing private
 Start with **[draft review #1](https://github.com/blockchainmint1/hme-zcu-geth/pull/1)** and the **[review2 package](https://github.com/blockchainmint1/hme-zcu-geth/tree/review/zcu-audit-hold-2026-11-29/review/zcu-review2-2026-11-29)**.
 
 Review2 contains the standalone tested patch, checksum-pinned reproduction scripts, detailed audit response, private real-proof evidence, and checksums. It supersedes review1 and applies directly to base commit `a877cbb27062ff7f42f8336075a911d1dc18ed4b`. Earlier packages remain immutable historical evidence.
+
+[Approval record](https://github.com/blockchainmint1/hme-zcu-geth/tree/review/zcu-audit-hold-2026-11-29/review/zcu-review2-approval-2026-11-29) documents the independent sign-off, the owner's exact wallet confirmation, and the remaining release gates.
 
 **Prior review commits:** [`ec09e6ad`](https://github.com/blockchainmint1/hme-zcu-geth/commit/ec09e6ad014f872f1fb5382b00d8f505abd08d1d) (historical evidence) and [`cb3ed5d`](https://github.com/blockchainmint1/hme-zcu-geth/commit/cb3ed5dae062fbada3f4bf4652d4f6e26ba3f252) (startup/scheduling pass).
 
