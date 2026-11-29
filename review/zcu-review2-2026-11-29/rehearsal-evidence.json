@@ -1,0 +1,16 @@
+{
+  "scope": "review-only private chain; no production connection or activation",
+  "chainId": 31273,
+  "activationBlock": 2,
+  "durationSeconds": 194.59,
+  "legacyRewardZcu": "212",
+  "upgradedRewardZcu": "7",
+  "upgradedWallet": "0x0000000000000000000000000000000000001234",
+  "duplicateSubmission": "exact imported block returned success",
+  "observer": "independent InsertChain with matching tips and exact balances",
+  "blocks": [
+    {"height": 1, "hash": "0x1595d884cab18149e783c8a017ad5a4c5a792390b2440e12995d0a748b8417da"},
+    {"height": 2, "hash": "0x87d552e9c44e65b5a81d890eb4422b2c412ada93601667abd7cd5fdf83e4b03b"},
+    {"height": 3, "hash": "0x232ba97a4d4bdfb728756e7c69c7cdcd8a96ff2ba84c1216cea680967f00b893"}
+  ]
+}

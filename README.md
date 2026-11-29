@@ -21,7 +21,7 @@
 
 **Zero Chill Units (ZCU)** is a go-ethereum-derived blockchain combining Ethereum-compatible accounts and smart-contract execution with **Scrypt proof-of-work and AuxPoW merged mining**. ZCU is the native currency used for transaction fees.
 
-Developers can work with Ethereum-style `0x` addresses, Solidity, JSON-RPC, and familiar EVM tooling. Node and pool operators work with ZCU-specific consensus, reward rules, peer authentication, and mining RPC extensions—not Ethereum's production consensus.
+Developers can work with Ethereum-style `0x` addresses, Solidity, JSON-RPC, and familiar EVM tooling. Node and pool operators work with ZCU-specific consensus, reward rules, open public peering, and mining RPC extensions—not Ethereum's production consensus.
 
 This repository is the owner-selected home for **ZCU chain development, source review, and reproducible audit evidence**. It belongs to the broader [Honest Money Ecosystem](https://honest.money): our networks, coins, wallets, explorers, and tools working toward honest money.
 
@@ -37,24 +37,20 @@ This repository is the owner-selected home for **ZCU chain development, source r
 | Workstream | Current status |
 | :--- | :--- |
 | Existing source baseline | Geth-derived 1.10.26 code; baseline commit `a877cbb27062ff7f42f8336075a911d1dc18ed4b` |
-| Combined network candidate | Revised review1 patch for reward-wallet rotation, 30-second targets, adjusted rewards, and padded LWMA-1; not deployed |
-| Security assessment | Certificate acceptance and duplicate-child AuxPoW remain unresolved; startup correction is implemented in a new review-only patch and awaits audit |
-| Audit remediation | **Scoped review1 fixes implemented and tested:** padded startup, configurable activation, fork-ID and compatibility checks; other findings remain open |
-| Release and rollout | **On hold**; requires reviewed fixes, compatibility tests, real pool rehearsal, and separate approval |
+| Combined network candidate | **Review2**: per-chain wallet/reward/spacing configuration, padded LWMA-1, single-child commitments, and bounded header data |
+| Network access decision | **Open public peering** selected by the owner; review2 removes certificate gating and ignores legacy certificate flags |
+| Audit remediation | Implemented in the review2 patch with nine-package tests, clean reproduction, and real private Scrypt imports; **awaiting independent review** |
+| Release and rollout | **On hold**; requires exact-patch approval, historical/public sync, real Yiimp rehearsal, operator policy changes, and separate approval |
 
-The current candidate must **not** be deployed. Its previously passing local tests do not establish production safety or resolve the newer audit findings.
+The review2 candidate must **not** be deployed from this branch. Passing private tests do not establish production safety, live-pool compatibility, or approval for a new activation.
 
 ### For the auditor
 
-**Latest work: [ZCU review1 fixes and verified private-import evidence](https://github.com/blockchainmint1/hme-zcu-geth/tree/review/zcu-audit-hold-2026-11-29/review/zcu-review1-2026-11-29).** The standalone replacement patch was tested against the pinned base; six Go packages and a real three-block, two-chain importing-path rehearsal passed. All existing genesis configurations remain unscheduled. Apply only in disposable review environments, not production.
+Start with **[draft review #1](https://github.com/blockchainmint1/hme-zcu-geth/pull/1)** and the **[review2 package](https://github.com/blockchainmint1/hme-zcu-geth/tree/review/zcu-audit-hold-2026-11-29/review/zcu-review2-2026-11-29)**.
 
-The older package below is immutable historical evidence, not the revised candidate.
+Review2 contains the standalone tested patch, checksum-pinned reproduction scripts, detailed audit response, private real-proof evidence, and checksums. It supersedes review1 and applies directly to base commit `a877cbb27062ff7f42f8336075a911d1dc18ed4b`. Earlier packages remain immutable historical evidence.
 
-Start with **[draft review #1](https://github.com/blockchainmint1/hme-zcu-geth/pull/1)** and the **[review package](https://github.com/blockchainmint1/hme-zcu-geth/tree/review/zcu-audit-hold-2026-11-29/review/zcu-audit-hold-2026-11-29)**.
-
-The package contains the byte-identical candidate patch with embedded Go tests, the disabled build recipe, seven delivery tests, the compatibility assessment and independently reproduced probe results, and a checksum manifest. Active consensus source remains unchanged by that handoff.
-
-**Original review-artifact commit:** [`ec09e6ad014f872f1fb5382b00d8f505abd08d1d`](https://github.com/blockchainmint1/hme-zcu-geth/commit/ec09e6ad014f872f1fb5382b00d8f505abd08d1d).
+**Prior review commits:** [`ec09e6ad`](https://github.com/blockchainmint1/hme-zcu-geth/commit/ec09e6ad014f872f1fb5382b00d8f505abd08d1d) (historical evidence) and [`cb3ed5d`](https://github.com/blockchainmint1/hme-zcu-geth/commit/cb3ed5dae062fbada3f4bf4652d4f6e26ba3f252) (startup/scheduling pass).
 
 ---
 
@@ -164,7 +160,7 @@ make geth
 go test ./consensus/scrypt ./miner ./eth ./core ./params
 ```
 
-The output is `build/bin/geth`. Do not copy it into a production service or initialize a production data directory based on this README. Use reviewed genesis, certificate, peer, and service configuration from the [developer hub](https://zerochill.com/build) and [chain documentation](https://core.honest.money/chains/zcu).
+The output is `build/bin/geth`. Do not copy it into a production service or initialize a production data directory based on this README. Use reviewed genesis, open-peer, and service configuration from the [developer hub](https://zerochill.com/build) and [chain documentation](https://core.honest.money/chains/zcu). Review2 ignores the obsolete `zcu.rootkey` and `zcu.authkey` certificate flags so legacy configurations do not restrict public peering.
 
 ### Source map
 
@@ -186,17 +182,17 @@ scrypt_createAuxBlock
 scrypt_submitAuxBlock
 ```
 
-AuxPoW markers include `ZCUAUX1` and `ZCUAUXCOMMIT`. Any change to proof parsing or difficulty must be tested against actual pool submissions and historical blocks. Keep pool management private; do not publish mining RPC credentials or change stratum as part of a chain-client documentation update.
+AuxPoW markers include `ZCUAUX1` and `ZCUAUXCOMMIT`. After a configured review2 activation, exactly one positioned child commitment is required and proofs are capped at 8 KiB; historical blocks keep their original rules. Any change to proof parsing or difficulty must still be tested against actual Yiimp submissions and historical blocks. Keep pool management private; do not publish mining RPC credentials or change stratum as part of a chain-client update.
 
 ## Security and contribution boundaries
 
 - **Review first.** Keep work on a separate branch and use a pull request. Consensus changes require regression cases, historical compatibility, and auditor sign-off before rollout.
 - **Keep management private.** Never expose `admin`, `debug`, `personal`, unlocked-account controls, or pool management as public wallet APIs. HTTPS and origin checks alone are not authentication.
 - **Keep secrets out of Git.** No wallet seeds, private keys, keystores, node credentials, environment files, or credential-bearing runtime configs.
-- **Preserve production.** No data-directory wipe, genesis replacement, certificate rotation, daemon swap, or pool restart without a separately reviewed operating plan.
+- **Preserve production.** No data-directory wipe, genesis replacement, daemon swap, or pool restart without a separately reviewed operating plan. Open peering is a review-source decision until the audited rollout; it does not authorize changing live nodes.
 - **Do not publish sensitive new exploit details in an issue.** Arrange private disclosure with the repository maintainers. The inherited [`SECURITY.md`](SECURITY.md) describes upstream Ethereum's policy; it is not a ZCU-specific support or release guarantee.
 
-Known open findings and compatibility tradeoffs are recorded in the [audit assessment](https://github.com/blockchainmint1/hme-zcu-geth/blob/review/zcu-audit-hold-2026-11-29/review/zcu-audit-hold-2026-11-29/audit-assessment.md). Nothing here claims that ZCU has passed a full production security audit.
+Completed remediation, test evidence, and remaining release gates are recorded in the [review2 audit response](https://github.com/blockchainmint1/hme-zcu-geth/blob/review/zcu-audit-hold-2026-11-29/review/zcu-review2-2026-11-29/audit-response.md). Nothing here claims that ZCU has passed a full production security audit or that every broader resilience and modernization recommendation is complete.
 
 ## One ecosystem. Connected tools.
 
