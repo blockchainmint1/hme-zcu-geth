@@ -140,6 +140,11 @@ func serviceNonContiguousBlockHeaderQuery(chain *core.BlockChain, query *GetBloc
 }
 
 func serviceContiguousBlockHeaderQuery(chain *core.BlockChain, query *GetBlockHeadersPacket) []rlp.RawValue {
+	// Reject the zero-count case before count-1 can wrap to MaxUint64 in the
+	// hash-based descendant path (CVE-2024-32972).
+	if query.Amount == 0 {
+		return nil
+	}
 	count := query.Amount
 	if count > maxHeadersServe {
 		count = maxHeadersServe

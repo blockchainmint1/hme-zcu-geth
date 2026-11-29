@@ -31,9 +31,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/rpc"
@@ -102,10 +100,6 @@ type Scrypt struct {
 	update   chan struct{} // Notification channel to update mining parameters
 	hashrate metrics.Meter // Meter tracking the average hashrate
 
-	// AuxPoW pending work cache for Yiimp-compatible createAuxBlock/submitAuxBlock.
-	auxWorks map[common.Hash]*types.Header
-	auxLock  sync.Mutex
-
 	// Test hooks (kept for parity with ethash, used by ModeFake* paths)
 	fakeFail  uint64        // Block number which fails PoW check even in fake mode (0 means no failure)
 	fakeDelay time.Duration // Time delay to sleep for before returning from verify
@@ -127,7 +121,6 @@ func New(config Config, notify []string, noverify bool) *Scrypt {
 		config:   config,
 		update:   make(chan struct{}),
 		hashrate: metrics.NewMeterForced(),
-		auxWorks: make(map[common.Hash]*types.Header),
 	}
 }
 

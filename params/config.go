@@ -270,16 +270,16 @@ var (
 	//
 	// This configuration is intentionally not using keyed fields to force anyone
 	// adding flags to the config to also have to set these fields.
-	AllEthashProtocolChanges = &ChainConfig{big.NewInt(1337), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, false, new(EthashConfig), nil, nil}
+	AllEthashProtocolChanges = &ChainConfig{big.NewInt(1337), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, false, new(EthashConfig), nil, nil, nil, common.Address{}, nil, nil}
 
 	// AllCliqueProtocolChanges contains every protocol change (EIPs) introduced
 	// and accepted by the Ethereum core developers into the Clique consensus.
 	//
 	// This configuration is intentionally not using keyed fields to force anyone
 	// adding flags to the config to also have to set these fields.
-	AllCliqueProtocolChanges = &ChainConfig{big.NewInt(1337), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, nil, nil, false, nil, &CliqueConfig{Period: 0, Epoch: 30000}, nil}
+	AllCliqueProtocolChanges = &ChainConfig{big.NewInt(1337), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, nil, nil, false, nil, &CliqueConfig{Period: 0, Epoch: 30000}, nil, nil, common.Address{}, nil, nil}
 
-	TestChainConfig = &ChainConfig{big.NewInt(1), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, false, new(EthashConfig), nil, nil}
+	TestChainConfig = &ChainConfig{big.NewInt(1), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, false, new(EthashConfig), nil, nil, nil, common.Address{}, nil, nil}
 	TestRules       = TestChainConfig.Rules(new(big.Int), false)
 )
 
@@ -386,6 +386,14 @@ type ChainConfig struct {
 	Ethash *EthashConfig `json:"ethash,omitempty"`
 	Clique *CliqueConfig `json:"clique,omitempty"`
 	Scrypt *ScryptConfig `json:"scrypt,omitempty"`
+
+	// ZCUUpgradeBlock schedules the combined Scrypt upgrade. Nil disables it.
+	// A *big.Int field ending in Block is discovered by core/forkid. All three
+	// parameters are mandatory with a schedule; there is no mainnet fallback.
+	ZCUUpgradeBlock         *big.Int       `json:"zcuUpgradeBlock,omitempty"`
+	ZCUUpgradeCoinbase      common.Address `json:"zcuUpgradeCoinbase,omitempty"`
+	ZCUUpgradeReward        *big.Int       `json:"zcuUpgradeReward,omitempty"`
+	ZCUUpgradeTargetSpacing *uint64        `json:"zcuUpgradeTargetSpacing,omitempty"`
 }
 
 // EthashConfig is the consensus engine configs for proof-of-work based sealing.
@@ -423,6 +431,9 @@ func (c *ScryptConfig) String() string {
 // RequiredCoinbase returns the configured required coinbase address for the
 // given block number, if one is active for the chain.
 func (c *ChainConfig) RequiredCoinbase(num *big.Int) (common.Address, bool) {
+	if c.IsZCUMainnetUpgradeActive(num) {
+		return c.ZCUUpgradeCoinbase, true
+	}
 	if c == nil || c.Scrypt == nil || num == nil {
 		return common.Address{}, false
 	}
@@ -469,6 +480,13 @@ func (c *ChainConfig) String() string {
 		banner += "Consensus: Scrypt (proof-of-work)\n"
 	default:
 		banner += "Consensus: unknown\n"
+	}
+	if c.ZCUUpgradeBlock != nil {
+		spacing := "unconfigured"
+		if c.ZCUUpgradeTargetSpacing != nil {
+			spacing = fmt.Sprintf("%d seconds", *c.ZCUUpgradeTargetSpacing)
+		}
+		banner += fmt.Sprintf("ZCU combined upgrade: %v (coinbase %s, reward %v, spacing %s)\n", c.ZCUUpgradeBlock, c.ZCUUpgradeCoinbase, c.ZCUUpgradeReward, spacing)
 	}
 	banner += "\n"
 
@@ -631,6 +649,27 @@ func (c *ChainConfig) CheckCompatible(newcfg *ChainConfig, height uint64) *Confi
 // CheckConfigForkOrder checks that we don't "skip" any forks, geth isn't pluggable enough
 // to guarantee that forks can be implemented in a different order than on official networks
 func (c *ChainConfig) CheckConfigForkOrder() error {
+	hasZCUParameters := c.ZCUUpgradeCoinbase != (common.Address{}) || c.ZCUUpgradeReward != nil || c.ZCUUpgradeTargetSpacing != nil
+	if c.ZCUUpgradeBlock == nil && hasZCUParameters {
+		return fmt.Errorf("ZCU upgrade parameters require zcuUpgradeBlock")
+	}
+	if c.ZCUUpgradeBlock != nil {
+		if c.Scrypt == nil || c.Ethash != nil || c.Clique != nil {
+			return fmt.Errorf("zcuUpgradeBlock requires an exclusively Scrypt chain")
+		}
+		if !c.ZCUUpgradeBlock.IsUint64() || c.ZCUUpgradeBlock.Sign() <= 0 {
+			return fmt.Errorf("zcuUpgradeBlock must be a positive uint64 block height")
+		}
+		if c.ZCUUpgradeCoinbase == (common.Address{}) {
+			return fmt.Errorf("zcuUpgradeCoinbase is required with zcuUpgradeBlock")
+		}
+		if c.ZCUUpgradeReward == nil || c.ZCUUpgradeReward.Sign() <= 0 {
+			return fmt.Errorf("zcuUpgradeReward must be positive with zcuUpgradeBlock")
+		}
+		if c.ZCUUpgradeTargetSpacing == nil || *c.ZCUUpgradeTargetSpacing == 0 {
+			return fmt.Errorf("zcuUpgradeTargetSpacing must be positive with zcuUpgradeBlock")
+		}
+	}
 	type fork struct {
 		name     string
 		block    *big.Int
@@ -678,6 +717,12 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 }
 
 func (c *ChainConfig) checkCompatible(newcfg *ChainConfig, head *big.Int) *ConfigCompatError {
+	if isForkIncompatible(c.ZCUUpgradeBlock, newcfg.ZCUUpgradeBlock, head) {
+		return newCompatError("ZCU upgrade fork block", c.ZCUUpgradeBlock, newcfg.ZCUUpgradeBlock)
+	}
+	if (isForked(c.ZCUUpgradeBlock, head) || isForked(newcfg.ZCUUpgradeBlock, head)) && !zcuUpgradeParametersEqual(c, newcfg) {
+		return newCompatError("ZCU upgrade parameters", c.ZCUUpgradeBlock, newcfg.ZCUUpgradeBlock)
+	}
 	if isForkIncompatible(c.HomesteadBlock, newcfg.HomesteadBlock, head) {
 		return newCompatError("Homestead fork block", c.HomesteadBlock, newcfg.HomesteadBlock)
 	}

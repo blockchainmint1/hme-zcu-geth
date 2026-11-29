@@ -105,7 +105,7 @@ func TestProtocolHandshake(t *testing.T) {
 	wg.Wait()
 }
 
-func TestProtocolHandshakeWithZCUNodeAuthRest(t *testing.T) {
+func TestProtocolHandshakeWithLegacyExtensions(t *testing.T) {
 	var (
 		prv0, _ = crypto.GenerateKey()
 		pub0    = crypto.FromECDSAPub(&prv0.PublicKey)[1:]
@@ -113,21 +113,12 @@ func TestProtocolHandshakeWithZCUNodeAuthRest(t *testing.T) {
 		pub1    = crypto.FromECDSAPub(&prv1.PublicKey)[1:]
 		wg      sync.WaitGroup
 	)
-	_, _, cert0PEM := createSignedRSACertPEM(t, 4096)
-	_, _, cert1PEM := createSignedRSACertPEM(t, 4096)
-	cert0, err := parsePEMCertificate(cert0PEM)
+	// Legacy certificate extensions are opaque data now, never credentials.
+	rest0, err := rlp.EncodeToBytes([]string{"legacy-node-extension", "0"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert1, err := parsePEMCertificate(cert1PEM)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rest0, err := encodeZCUNodeAuthHandshake(cert0.Raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rest1, err := encodeZCUNodeAuthHandshake(cert1.Raw)
+	rest1, err := rlp.EncodeToBytes([]string{"legacy-node-extension", "1"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 var (
 	errAuxPoWNoPendingWork = errors.New("miner: no pending auxpow work")
 	errAuxPoWUnknownWork   = errors.New("miner: unknown auxpow work")
+	errAuxPoWStaleWork     = errors.New("miner: stale auxpow work")
 	errAuxPoWEmptyExtra    = errors.New("miner: empty auxpow extra")
 	errAuxPoWImportTimeout = errors.New("miner: auxpow import timeout")
 )
@@ -109,6 +110,12 @@ func (w *worker) submitAuxPoWSeal(sealHash common.Hash, extra []byte) error {
 	}
 
 	header := types.CopyHeader(task.block.Header())
+	if w.chain != nil {
+		head := w.chain.CurrentBlock()
+		if head == nil || header.Number == nil || header.Number.Uint64() != head.NumberU64()+1 || header.ParentHash != head.Hash() {
+			return errAuxPoWStaleWork
+		}
+	}
 	header.Extra = append([]byte(nil), extra...)
 
 	// resultLoop looks up pending tasks by engine.SealHash(block.Header()).

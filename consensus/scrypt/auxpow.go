@@ -329,12 +329,17 @@ func auxPowChildCommitment(childHash []byte) ([]byte, error) {
 	return commitment, nil
 }
 
-// verifyAuxPoWChildCommitment verifies that the parent coinbase transaction
-// contains the ZCU child commitment.
-//
-// Phase 4f only verifies commitment presence. Final Yiimp-compatible commitment
-// placement rules may be tightened after Yiimp source inspection.
+// verifyAuxPoWChildCommitment retains the historical presence-only rule for
+// blocks before the explicitly configured combined upgrade.
 func verifyAuxPoWChildCommitment(proof *AuxPoWProof, childHash []byte) error {
+	return verifyAuxPoWChildCommitmentWithPolicy(proof, childHash, false)
+}
+
+// verifyAuxPoWChildCommitmentWithPolicy binds parent work to exactly one child
+// after activation. The sole magic marker must be immediately followed by the
+// expected child hash. Historical blocks retain the old substring rule so a
+// sync from genesis does not retroactively reject accepted pool payloads.
+func verifyAuxPoWChildCommitmentWithPolicy(proof *AuxPoWProof, childHash []byte, enforceSingleCommitment bool) error {
 	if proof == nil {
 		return errNoAuxPoW
 	}
@@ -346,18 +351,32 @@ func verifyAuxPoWChildCommitment(proof *AuxPoWProof, childHash []byte) error {
 	if err != nil {
 		return err
 	}
-	if !bytes.Contains(proof.CoinbaseTx, commitment) {
-		return errors.New("scrypt: auxpow child commitment missing")
+	if !enforceSingleCommitment {
+		if !bytes.Contains(proof.CoinbaseTx, commitment) {
+			return errors.New("scrypt: auxpow child commitment missing")
+		}
+		return nil
+	}
+	if count := bytes.Count(proof.CoinbaseTx, auxPowCommitmentMagic); count != 1 {
+		return fmt.Errorf("scrypt: auxpow commitment count %d, want exactly one", count)
+	}
+	position := bytes.Index(proof.CoinbaseTx, auxPowCommitmentMagic)
+	if position < 0 || !bytes.HasPrefix(proof.CoinbaseTx[position:], commitment) {
+		return errors.New("scrypt: auxpow child commitment missing at sole commitment position")
 	}
 	return nil
 }
 
-// verifyAuxPoWProof verifies the full currently-defined ZCU AuxPoW proof.
-//
-// Phase 4g composes the isolated helpers added in Phase 4b-4f. It still does
-// not connect AuxPoW to consensus acceptance; verifySeal integration comes only
-// after this function is independently tested.
+// verifyAuxPoWProof retains historical verification for unscheduled chains and
+// pre-activation blocks. New callers should select the policy explicitly.
 func verifyAuxPoWProof(extra []byte, childHash []byte, zcuDifficulty *big.Int, blockNumber uint64) error {
+	return verifyAuxPoWProofWithPolicy(extra, childHash, zcuDifficulty, blockNumber, false)
+}
+
+func verifyAuxPoWProofWithPolicy(extra []byte, childHash []byte, zcuDifficulty *big.Int, blockNumber uint64, enforceSingleCommitment bool) error {
+	if enforceSingleCommitment && uint64(len(extra)) > upgradedAuxPoWExtraDataSize {
+		return errOversizedAuxPoW
+	}
 	proof, err := parseAuxPoW(extra)
 	if err != nil {
 		return err
@@ -368,7 +387,7 @@ func verifyAuxPoWProof(extra []byte, childHash []byte, zcuDifficulty *big.Int, b
 	if err := verifyAuxPoWCoinbaseMerkleBranch(proof); err != nil {
 		return err
 	}
-	if err := verifyAuxPoWChildCommitment(proof, childHash); err != nil {
+	if err := verifyAuxPoWChildCommitmentWithPolicy(proof, childHash, enforceSingleCommitment); err != nil {
 		return err
 	}
 	return nil
@@ -390,13 +409,18 @@ func (s *Scrypt) auxPowChildSealHash(header *types.Header) []byte {
 // child header. The child commitment hash is computed from the header with
 // Extra cleared, matching the consensus verifySeal path.
 func (s *Scrypt) VerifyAuxPoWExtra(header *types.Header, extra []byte) error {
+	return s.VerifyAuxPoWExtraWithPolicy(header, extra, false)
+}
+
+// VerifyAuxPoWExtraWithPolicy applies the selected historical or upgraded proof rules.
+func (s *Scrypt) VerifyAuxPoWExtraWithPolicy(header *types.Header, extra []byte, enforceSingleCommitment bool) error {
 	if s == nil {
 		return errors.New("scrypt: nil engine")
 	}
 	if header == nil {
 		return errors.New("scrypt: nil auxpow header")
 	}
-	return verifyAuxPoWProof(extra, s.auxPowChildSealHash(header), header.Difficulty, header.Number.Uint64())
+	return verifyAuxPoWProofWithPolicy(extra, s.auxPowChildSealHash(header), header.Difficulty, header.Number.Uint64(), enforceSingleCommitment)
 }
 
 // YiimpAuxPoWToZCUExtra converts Yiimp/DOGE-style auxpowHex into ZCUAUX1
@@ -410,11 +434,17 @@ func YiimpAuxPoWToZCUExtra(auxpowHex string) ([]byte, error) {
 // consensus engine. This is useful for RPC layers where the engine may be
 // wrapped by another consensus.Engine implementation.
 func VerifyAuxPoWExtraForHeader(header *types.Header, extra []byte) error {
+	return VerifyAuxPoWExtraForHeaderWithPolicy(header, extra, false)
+}
+
+// VerifyAuxPoWExtraForHeaderWithPolicy lets RPC verification use the same
+// activation-gated rules as consensus without requiring a concrete engine.
+func VerifyAuxPoWExtraForHeaderWithPolicy(header *types.Header, extra []byte, enforceSingleCommitment bool) error {
 	if header == nil {
 		return errors.New("scrypt: nil auxpow header")
 	}
 	var s Scrypt
-	return verifyAuxPoWProof(extra, s.auxPowChildSealHash(header), header.Difficulty, header.Number.Uint64())
+	return verifyAuxPoWProofWithPolicy(extra, s.auxPowChildSealHash(header), header.Difficulty, header.Number.Uint64(), enforceSingleCommitment)
 }
 
 // AuxPoWChildHashForHeader returns the child hash that AuxPoW parent coinbase

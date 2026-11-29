@@ -194,7 +194,6 @@ type Server struct {
 	DiscV5    *discover.UDPv5
 	discmix   *enode.FairMix
 	dialsched *dialScheduler
-	zcuAuth   *zcuNodeAuth
 
 	// Channels into the run loop.
 	quit                    chan struct{}
@@ -508,16 +507,9 @@ func (srv *Server) setupLocalNode() error {
 	}
 	sort.Sort(capsByNameAndVersion(srv.ourHandshake.Caps))
 
-	if srv.Config.ZCURootKey != "" || srv.Config.ZCUAuthKey != "" {
-		auth, err := newZCUNodeAuth(srv.Config.ZCURootKey, srv.Config.ZCUAuthKey)
-		if err != nil {
-			return err
-		}
-		srv.zcuAuth = auth
-		if auth.handshake != nil {
-			srv.ourHandshake.Rest = append(srv.ourHandshake.Rest, auth.handshake)
-		}
-	}
+	// ZCURootKey and ZCUAuthKey are intentionally ignored. ZCU is an open
+	// public network; legacy certificate flags must not gate peers or prevent
+	// an existing configured node from starting.
 
 	// Create the local node.
 	db, err := enode.OpenDB(srv.Config.NodeDatabase)
@@ -1009,12 +1001,6 @@ func (srv *Server) setupConn(c *conn, flags connFlag, dialDest *enode.Node) erro
 	if id := c.node.ID(); !bytes.Equal(crypto.Keccak256(phs.ID), id[:]) {
 		clog.Trace("Wrong devp2p handshake identity", "phsid", hex.EncodeToString(phs.ID))
 		return DiscUnexpectedIdentity
-	}
-	if srv.zcuAuth != nil && srv.zcuAuth.requiresPeerCert() {
-		if err := srv.zcuAuth.verifyPeerHandshake(phs.Rest); err != nil {
-			clog.Trace("Rejected peer ZCU auth certificate", "err", err)
-			return DiscProtocolError
-		}
 	}
 	c.caps, c.name = phs.Caps, phs.Name
 	err = srv.checkpoint(c, srv.checkpointAddPeer)

@@ -74,8 +74,11 @@ func NewID(config *params.ChainConfig, genesis common.Hash, head uint64) ID {
 	var next uint64
 	for _, fork := range gatherForks(config) {
 		if fork <= head {
-			// Fork already passed, checksum the previous hash and the fork number
+			// Fork already passed, checksum the previous hash and the fork number.
 			hash = checksumUpdate(hash, fork)
+			if config.ZCUUpgradeBlock != nil && fork == config.ZCUUpgradeBlock.Uint64() {
+				hash = checksumUpdate(hash, config.ZCUUpgradeParametersChecksum())
+			}
 			continue
 		}
 		next = fork
@@ -124,6 +127,9 @@ func newFilter(config *params.ChainConfig, genesis common.Hash, headfn func() ui
 	sums[0] = checksumToBytes(hash)
 	for i, fork := range forks {
 		hash = checksumUpdate(hash, fork)
+		if config.ZCUUpgradeBlock != nil && fork == config.ZCUUpgradeBlock.Uint64() {
+			hash = checksumUpdate(hash, config.ZCUUpgradeParametersChecksum())
+		}
 		sums[i+1] = checksumToBytes(hash)
 	}
 	// Add two sentries to simplify the fork checks and don't require special
