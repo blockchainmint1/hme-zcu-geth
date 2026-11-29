@@ -23,8 +23,6 @@ import (
 	"io"
 	"math/rand"
 	"net"
-	"os"
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -458,65 +456,16 @@ func TestServerSetupConn(t *testing.T) {
 	}
 }
 
-func TestServerSetupConnZCUNodeAuth(t *testing.T) {
-	rootKey, rootPubPEM, validCertPEM := createSignedCertPEM(t)
-	wrongRootKey, _, wrongCertPEM := createSignedCertPEM(t)
-	_ = wrongRootKey
-
-	tempDir := t.TempDir()
-	rootPath := filepath.Join(tempDir, "root.pem")
-	if err := os.WriteFile(rootPath, rootPubPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	validCert, err := parsePEMCertificate(validCertPEM)
-	if err != nil {
-		t.Fatal(err)
-	}
-	validRest, err := encodeZCUNodeAuthHandshake(validCert.Raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrongCert, err := parsePEMCertificate(wrongCertPEM)
-	if err != nil {
-		t.Fatal(err)
-	}
-	invalidRest, err := encodeZCUNodeAuthHandshake(wrongCert.Raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+func TestServerSetupConnZCUPublicPeering(t *testing.T) {
 	clientKey, srvKey := newkey(), newkey()
 	clientPub := &clientKey.PublicKey
 	tests := []struct {
-		name         string
-		rootPath     string
-		rest         []rlp.RawValue
-		wantCloseErr error
+		name string
+		rest []rlp.RawValue
 	}{
-		{
-			name:         "valid cert signed by root passes",
-			rootPath:     rootPath,
-			rest:         []rlp.RawValue{validRest},
-			wantCloseErr: DiscUselessPeer,
-		},
-		{
-			name:         "missing cert fails when root required",
-			rootPath:     rootPath,
-			wantCloseErr: DiscProtocolError,
-		},
-		{
-			name:         "wrong root fails",
-			rootPath:     rootPath,
-			rest:         []rlp.RawValue{invalidRest},
-			wantCloseErr: DiscProtocolError,
-		},
-		{
-			name:         "missing root preserves open behavior",
-			rest:         nil,
-			wantCloseErr: DiscUselessPeer,
-		},
+		{name: "no legacy certificate"},
+		{name: "malformed legacy extension", rest: []rlp.RawValue{rlp.RawValue([]byte{0x01, 0x02})}},
 	}
-
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := Config{
@@ -526,7 +475,9 @@ func TestServerSetupConnZCUNodeAuth(t *testing.T) {
 				NoDiscovery: true,
 				Protocols:   []Protocol{discard},
 				Logger:      testlog.Logger(t, log.LvlTrace),
-				ZCURootKey:  test.rootPath,
+				// A stale path must neither gate peers nor prevent startup.
+				ZCURootKey: "/does/not/exist/root.pem",
+				ZCUAuthKey: "/does/not/exist/node.pem",
 			}
 			tp := &setupTransport{
 				pubkey: clientPub,
@@ -541,19 +492,18 @@ func TestServerSetupConnZCUNodeAuth(t *testing.T) {
 				log:          cfg.Logger,
 			}
 			if err := srv.Start(); err != nil {
-				t.Fatalf("couldn't start server: %v", err)
+				t.Fatalf("open public server rejected legacy config: %v", err)
 			}
 			defer srv.Stop()
 
 			p1, _ := net.Pipe()
 			srv.SetupConn(p1, inboundConn, nil)
-			if !errors.Is(tp.closeErr, test.wantCloseErr) {
-				t.Fatalf("close error mismatch: got %v want %v", tp.closeErr, test.wantCloseErr)
+			// The discard test protocol closes after the devp2p handshake. Any
+			// certificate-related DiscProtocolError here would be a regression.
+			if !errors.Is(tp.closeErr, DiscUselessPeer) {
+				t.Fatalf("public peer rejected: got %v want %v", tp.closeErr, DiscUselessPeer)
 			}
 		})
-	}
-	if err := verifyPeerAuthCert(validCertPEM, &rootKey.PublicKey); err != nil {
-		t.Fatalf("valid cert verification failed: %v", err)
 	}
 }
 

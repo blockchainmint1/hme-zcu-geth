@@ -818,12 +818,12 @@ var (
 	}
 	ZCURootKeyFlag = &cli.StringFlag{
 		Name:     "zcu.rootkey",
-		Usage:    "PEM-encoded root public key used to verify peer node auth certificates",
+		Usage:    "Deprecated and ignored: ZCU uses open public peering",
 		Category: flags.NetworkingCategory,
 	}
 	ZCUAuthKeyFlag = &cli.StringFlag{
 		Name:     "zcu.authkey",
-		Usage:    "PEM-encoded node auth X.509 certificate sent in the base devp2p handshake",
+		Usage:    "Deprecated and ignored: ZCU uses open public peering",
 		Category: flags.NetworkingCategory,
 	}
 	NATFlag = &cli.StringFlag{

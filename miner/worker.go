@@ -699,7 +699,9 @@ func (w *worker) resultLoop() {
 			}
 			// Short circuit when receiving duplicate result caused by resubmitting.
 			if w.chain.HasBlock(block.Hash(), block.NumberU64()) {
-				w.notifyAuxPoWImportAck(block.Hash(), errors.New("miner: auxpow block already known"))
+				// A repeated AuxPoW submission for the exact imported block is an
+				// idempotent success, not a rejected pool share.
+				w.notifyAuxPoWImportAck(block.Hash(), nil)
 				continue
 			}
 			var (

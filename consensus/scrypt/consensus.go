@@ -46,11 +46,12 @@ var PlaceholderDifficulty = big.NewInt(1)
 const (
 	allowedFutureBlockTimeSeconds = int64(15)
 
-	// maxAuxPoWExtraDataSize is the ZCU Scrypt-specific header extraData limit.
-	// Ethereum's default MaximumExtraDataSize is 32 bytes, which is too small for
-	// Phase 4 AuxPoW proofs. core/types.Header.SanityCheck allows up to 100 KiB,
-	// so 64 KiB leaves headroom while allowing realistic AuxPoW payloads.
-	maxAuxPoWExtraDataSize = uint64(64 * 1024)
+	// Historical blocks retain the original 64 KiB parser limit. The combined
+	// upgrade reduces new AuxPoW proofs to 8 KiB and rejects non-AuxPoW payloads
+	// above Ethereum's normal 32-byte limit. These rules activate only through
+	// ZCUUpgradeBlock so historical sync remains valid.
+	maxAuxPoWExtraDataSize      = uint64(64 * 1024)
+	upgradedAuxPoWExtraDataSize = uint64(8 * 1024)
 
 	// Iskander-style difficulty parameters ported from the uploaded Iskander
 	// Litecoin fork: nPowTargetSpacing = 3 minutes, nPowTargetTimespan = 120
@@ -75,16 +76,6 @@ const (
 // ZCUCoinbaseMaturity returns the node-defined coinbase maturity for ZCU.
 func ZCUCoinbaseMaturity() uint64 {
 	return zcuCoinbaseMaturity
-}
-
-// ScryptTargetSpacingSeconds returns the configured ZCU target block spacing.
-func ScryptTargetSpacingSeconds() uint64 {
-	return scryptTargetSpacingSeconds
-}
-
-// ScryptRetargetInterval returns the configured ZCU difficulty retarget interval.
-func ScryptRetargetInterval() uint64 {
-	return scryptDifficultyAdjustmentInterval
 }
 
 var scryptPowLimitTarget = func() *big.Int {
@@ -146,6 +137,9 @@ func (r *batchHeaderReader) GetHeaderByNumber(number uint64) *types.Header {
 }
 
 func requiredCoinbase(config *params.ChainConfig, number *big.Int) (common.Address, bool) {
+	if isZCUMainnetUpgradeActive(config, number) {
+		return config.ZCUUpgradeCoinbase, true
+	}
 	if config == nil {
 		return common.Address{}, false
 	}
@@ -218,8 +212,16 @@ func (s *Scrypt) verifyHeader(chain consensus.ChainHeaderReader, header, parent 
 	if want, ok := requiredCoinbase(chain.Config(), header.Number); ok && header.Coinbase != want {
 		return fmt.Errorf("wrong coinbase: have %s want %s", header.Coinbase.Hex(), want.Hex())
 	}
-	if uint64(len(header.Extra)) > maxAuxPoWExtraDataSize {
-		return fmt.Errorf("extra-data too long: %d > %d", len(header.Extra), maxAuxPoWExtraDataSize)
+	upgraded := isZCUMainnetUpgradeActive(chain.Config(), header.Number)
+	extraLimit := maxAuxPoWExtraDataSize
+	if upgraded {
+		extraLimit = upgradedAuxPoWExtraDataSize
+	}
+	if uint64(len(header.Extra)) > extraLimit {
+		return fmt.Errorf("extra-data too long: %d > %d", len(header.Extra), extraLimit)
+	}
+	if upgraded && uint64(len(header.Extra)) > params.MaximumExtraDataSize && !hasAuxPoWPayload(header.Extra) {
+		return fmt.Errorf("non-auxpow extra-data too long after upgrade: %d > %d", len(header.Extra), params.MaximumExtraDataSize)
 	}
 	if !uncle {
 		if header.Time > uint64(unixNow+allowedFutureBlockTimeSeconds) {
@@ -253,7 +255,7 @@ func (s *Scrypt) verifyHeader(chain consensus.ChainHeaderReader, header, parent 
 		return consensus.ErrInvalidNumber
 	}
 	if seal {
-		if err := s.verifySeal(header); err != nil {
+		if err := s.verifySealWithPolicy(header, upgraded); err != nil {
 			return err
 		}
 	}
@@ -282,6 +284,10 @@ func (s *Scrypt) VerifyUncles(chain consensus.ChainReader, block *types.Block) e
 // Modeled on consensus/ethash/consensus.go:580-584 (the target check at the
 // end of ethash.verifySeal).
 func (s *Scrypt) verifySeal(header *types.Header) error {
+	return s.verifySealWithPolicy(header, false)
+}
+
+func (s *Scrypt) verifySealWithPolicy(header *types.Header, enforceSingleCommitment bool) error {
 	if s.config.PowMode == ModeFake || s.config.PowMode == ModeFullFake {
 		if s.fakeFail == header.Number.Uint64() {
 			return errInvalidPoW
@@ -293,7 +299,7 @@ func (s *Scrypt) verifySeal(header *types.Header) error {
 	}
 
 	if hasAuxPoWPayload(header.Extra) {
-		return verifyAuxPoWProof(header.Extra, s.auxPowChildSealHash(header), header.Difficulty, header.Number.Uint64())
+		return verifyAuxPoWProofWithPolicy(header.Extra, s.auxPowChildSealHash(header), header.Difficulty, header.Number.Uint64(), enforceSingleCommitment)
 	}
 
 	hash := s.SealHash(header).Bytes()
@@ -328,7 +334,7 @@ func (s *Scrypt) Prepare(chain consensus.ChainHeaderReader, header *types.Header
 // Finalize accumulates the block reward and commits the final state root.
 // Zero Chill Units does not pay uncle rewards and does not allow uncle headers.
 func (s *Scrypt) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, txs []*types.Transaction, uncles []*types.Header) {
-	accumulateRewards(state, header)
+	accumulateRewards(chain.Config(), state, header)
 	header.Root = state.IntermediateRoot(chain.Config().IsEIP158(header.Number))
 }
 
@@ -385,6 +391,10 @@ func (s *Scrypt) CalcDifficulty(chain consensus.ChainHeaderReader, time uint64, 
 	// value into the ISK/TXC-style scrypt difficulty scale.
 	if isZCUScryptDifficultyScaleForkBlock(nextNumber) {
 		return new(big.Int).Set(PlaceholderDifficulty)
+	}
+
+	if isZCUMainnetUpgradeActive(chain.Config(), new(big.Int).SetUint64(nextNumber)) {
+		return calculateNextZCUMainnetLWMA(chain, parent, nextNumber)
 	}
 
 	if nextNumber == 0 || nextNumber%scryptDifficultyAdjustmentInterval != 0 {
@@ -545,6 +555,6 @@ func targetToDifficultyAt(target *big.Int, blockNumber uint64) *big.Int {
 
 // accumulateRewards credits the coinbase of the given block with the static
 // block reward. No uncle rewards: Zero Chill Units disallows uncles in Phase 3.
-func accumulateRewards(state *state.StateDB, header *types.Header) {
-	state.AddBalance(header.Coinbase, new(big.Int).Set(BlockReward))
+func accumulateRewards(config *params.ChainConfig, state *state.StateDB, header *types.Header) {
+	state.AddBalance(header.Coinbase, blockRewardAt(config, header.Number))
 }
