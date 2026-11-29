@@ -37,14 +37,18 @@ This repository is the owner-selected home for **ZCU chain development, source r
 | Workstream | Current status |
 | :--- | :--- |
 | Existing source baseline | Geth-derived 1.10.26 code; baseline commit `a877cbb27062ff7f42f8336075a911d1dc18ed4b` |
-| Combined network candidate | Archived patch for reward-wallet rotation, 30-second targets, adjusted rewards, and LWMA-1 |
-| Security assessment | Certificate acceptance and duplicate-child AuxPoW defects reproduced; candidate LWMA startup behavior also requires correction and review |
-| Audit remediation | **Not implemented or approved by this documentation update** |
+| Combined network candidate | Revised review1 patch for reward-wallet rotation, 30-second targets, adjusted rewards, and padded LWMA-1; not deployed |
+| Security assessment | Certificate acceptance and duplicate-child AuxPoW remain unresolved; startup correction is implemented in a new review-only patch and awaits audit |
+| Audit remediation | **Scoped review1 fixes implemented and tested:** padded startup, configurable activation, fork-ID and compatibility checks; other findings remain open |
 | Release and rollout | **On hold**; requires reviewed fixes, compatibility tests, real pool rehearsal, and separate approval |
 
 The current candidate must **not** be deployed. Its previously passing local tests do not establish production safety or resolve the newer audit findings.
 
 ### For the auditor
+
+**Latest work: [ZCU review1 fixes and verified private-import evidence](https://github.com/blockchainmint1/hme-zcu-geth/tree/review/zcu-audit-hold-2026-11-29/review/zcu-review1-2026-11-29).** The standalone replacement patch was tested against the pinned base; six Go packages and a real three-block, two-chain importing-path rehearsal passed. All existing genesis configurations remain unscheduled. Apply only in disposable review environments, not production.
+
+The older package below is immutable historical evidence, not the revised candidate.
 
 Start with **[draft review #1](https://github.com/blockchainmint1/hme-zcu-geth/pull/1)** and the **[review package](https://github.com/blockchainmint1/hme-zcu-geth/tree/review/zcu-audit-hold-2026-11-29/review/zcu-audit-hold-2026-11-29)**.
 

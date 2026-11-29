@@ -1,0 +1,32 @@
+{
+  "scope": "Private chain 31273; activation 2; real Scrypt parent work; synthetic Yiimp-format single-commitment coinbase; production API and worker acknowledgement; independent InsertChain observer. Not a live Yiimp service or certificate/fleet test.",
+  "duration_seconds": 231.43,
+  "blocks": [
+    {
+      "height": 1,
+      "target_spacing": 180,
+      "difficulty": "1",
+      "reward_wallet": "0xe3Aa1b921b0865E4092EB2CE2672Fcac3990Bdfe",
+      "canonical_tip": "0x0b756b3c0cef20a7bb6ccdd726e3c47b39e61da6ee8d6feaaee20c646671515a",
+      "observer_match": true
+    },
+    {
+      "height": 2,
+      "target_spacing": 30,
+      "difficulty": "1",
+      "reward_wallet": "0xa17442A688d38875063F46FD3ae2BA2f2e4A8C82",
+      "canonical_tip": "0xd3abf66e281b5eab7c906c366032f90ccb0a9f89e811b96d98969426ef07a113",
+      "observer_match": true
+    },
+    {
+      "height": 3,
+      "target_spacing": 30,
+      "difficulty": "1",
+      "reward_wallet": "0xa17442A688d38875063F46FD3ae2BA2f2e4A8C82",
+      "canonical_tip": "0x81e1848a87593ee1cc296b034fb64e344b31b9cc729166bf8eaabce3ca8a853e",
+      "observer_match": true
+    }
+  ],
+  "patch_sha256": "ccd6813f85b08bc215b5fd8ecffb448d4e07da00034cd854a2d065d7e825b713",
+  "baseline_commit": "a877cbb27062ff7f42f8336075a911d1dc18ed4b"
+}
