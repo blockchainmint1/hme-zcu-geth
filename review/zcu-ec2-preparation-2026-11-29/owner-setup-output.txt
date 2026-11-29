@@ -1,0 +1,14 @@
+Version: 1.10.26-zcu-review2
+Architecture: amd64
+Go Version: go1.21.13
+Operating System: linux
+GOPATH=/opt/zcu-rehearsal/work/go-path
+GOROOT=/opt/zcu-rehearsal/toolchain/go
+
+ZCU merged-source preparation is complete.
+Binary: /opt/zcu-rehearsal/bin/geth-zcu-review3
+Source commit: a73df0087d8175b743e42a71a3b95533cea1f7fc
+
+No Yiimp configuration, live-chain data, node service, firewall rule or port was
+created or changed. The next step is the isolated replacement-pool rehearsal.
+ubuntu@ip-172-31-34-206:~$
