@@ -1,422 +1,221 @@
-# Zero Chill Units / ZCU GETH
+<div align="center">
 
-Zero Chill Units, or ZCU, is an interdependent yet EVM-compatible blockchain built from GETH with Scrypt proof-of-work and AuxPoW / merged-mining support.
+# ZERO CHILL UNITS
 
-ZCU provides an Ethereum-compatible execution environment while supporting Scrypt mining and merged-mining pool integration.
+### ZCU · Ethereum-compatible execution. Scrypt-powered consensus.
 
----
+**The ZCU chain client for the Honest Money Ecosystem.**
 
-## 1. Overview
+[![EVM compatible](https://img.shields.io/badge/Execution-EVM-16876A?style=flat-square)](https://zerochill.com/build)
+[![Scrypt AuxPoW](https://img.shields.io/badge/Consensus-Scrypt%20%2B%20AuxPoW-30363D?style=flat-square)](#how-zcu-fits-together)
+[![Chain ID](https://img.shields.io/badge/Mainnet-90031273-1976D2?style=flat-square)](#mainnet-at-a-glance)
+[![Review only](https://img.shields.io/badge/Network%20upgrade-ON%20HOLD-B42318?style=flat-square)](#development-status--read-this-first)
 
-Core features:
+[Developer hub](https://zerochill.com/build) · [Block explorer](https://mempool.zerochill.com) · [Chain documentation](https://core.honest.money/chains/zcu) · [Auditor review](https://github.com/blockchainmint1/hme-zcu-geth/pull/1)
 
-- Coin name: **Zero Chill Units**
-- Coin symbol: **ZCU**
-- EVM-compatible GETH-based chain
-- Ethereum-style `0x` accounts
-- Native currency uses 18 decimals
-- Scrypt proof-of-work
-- AuxPoW / merged-mining support
-- Custom mining RPC extensions for merged-mining pool integration
+</div>
 
 ---
 
-## 2. Coin Specification
+## Familiar tools. A different foundation.
 
-| Field | Value |
-|---|---|
-| Coin name | Zero Chill Units |
-| Symbol | ZCU |
-| Decimals | 18 |
-| Block reward | 212 ZCU |
-| Target block time | 180 seconds / 3 minutes |
-| Retarget interval | 40 blocks |
-| Retarget timespan | 7200 seconds |
-| Retarget clamp | 4x |
-| Consensus | Scrypt PoW |
-| Merged mining | AuxPoW supported |
-| Account format | Ethereum-style `0x` addresses |
+**Zero Chill Units (ZCU)** is a go-ethereum-derived blockchain combining Ethereum-compatible accounts and smart-contract execution with **Scrypt proof-of-work and AuxPoW merged mining**. ZCU is the native currency used for transaction fees.
 
-AuxPoW / merged-mining markers:
+Developers can work with Ethereum-style `0x` addresses, Solidity, JSON-RPC, and familiar EVM tooling. Node and pool operators work with ZCU-specific consensus, reward rules, peer authentication, and mining RPC extensions—not Ethereum's production consensus.
 
-- `ZCUAUX1`
-- `ZCUAUXCOMMIT`
+This repository is the owner-selected home for **ZCU chain development, source review, and reproducible audit evidence**. It belongs to the broader [Honest Money Ecosystem](https://honest.money): our networks, coins, wallets, explorers, and tools working toward honest money.
 
-Mining RPC extensions:
+> [!IMPORTANT]
+> **An EVM-compatible chain is not an Ethereum node.** Use ZCU's chain identity, genesis, consensus rules, and reviewed operating instructions. Do not substitute an upstream Ethereum Geth binary for this client.
 
-- `scrypt_createAuxBlock`
-- `scrypt_submitAuxBlock`
+## Development status — read this first
 
-These mining RPC methods are intended for pool and merged-mining integration. They are not normal wallet RPC methods.
+> [!WARNING]
+> **All proposed ZCU network upgrades are paused pending audit review. No activation is scheduled.**
+> The former block **68,920** target and its date estimate are withdrawn. A review branch is not a release, and publishing source evidence is not permission to merge, install, or activate it.
 
----
+| Workstream | Current status |
+| :--- | :--- |
+| Existing source baseline | Geth-derived 1.10.26 code; baseline commit `a877cbb27062ff7f42f8336075a911d1dc18ed4b` |
+| Combined network candidate | Archived patch for reward-wallet rotation, 30-second targets, adjusted rewards, and LWMA-1 |
+| Security assessment | Certificate acceptance and duplicate-child AuxPoW defects reproduced; candidate LWMA startup behavior also requires correction and review |
+| Audit remediation | **Not implemented or approved by this documentation update** |
+| Release and rollout | **On hold**; requires reviewed fixes, compatibility tests, real pool rehearsal, and separate approval |
 
-## 3. Public Networks
+The current candidate must **not** be deployed. Its previously passing local tests do not establish production safety or resolve the newer audit findings.
 
-### 3.1 ZCU Testnet
+### For the auditor
 
-| Field | Value |
-|---|---|
-| Network name | ZCU Testnet |
-| Chain ID | 21231273 |
-| Chain ID hex | `0x143f6a9` |
-| Currency symbol | ZCU |
-| Decimals | 18 |
-| RPC URL | `https://rpc-testnet.zerochill.com` |
-| Explorer URL | `https://scan-testnet.zerochill.com` |
+Start with **[draft review #1](https://github.com/blockchainmint1/hme-zcu-geth/pull/1)** and the **[review package](https://github.com/blockchainmint1/hme-zcu-geth/tree/review/zcu-audit-hold-2026-11-29/review/zcu-audit-hold-2026-11-29)**.
 
-### 3.2 ZCU Mainnet
+The package contains the byte-identical candidate patch with embedded Go tests, the disabled build recipe, seven delivery tests, the compatibility assessment and independently reproduced probe results, and a checksum manifest. Active consensus source remains unchanged by that handoff.
 
-| Field | Value |
-|---|---|
-| Network name | ZCU Mainnet |
-| Chain ID | 90031273 |
-| Chain ID hex | `0x55dc4a9` |
-| Currency symbol | ZCU |
-| Decimals | 18 |
-| RPC URL | `https://rpc.zerochill.com` |
-| Explorer URL | `https://scan.zerochill.com` |
+**Original review-artifact commit:** [`ec09e6ad014f872f1fb5382b00d8f505abd08d1d`](https://github.com/blockchainmint1/hme-zcu-geth/commit/ec09e6ad014f872f1fb5382b00d8f505abd08d1d).
 
 ---
 
-## 4. Add ZCU to MetaMask or Other EVM Wallets
+## Mainnet at a glance
 
-ZCU uses Ethereum-style accounts, so it can be added to MetaMask and other EVM-compatible wallets as a custom network.
+| Setting | ZCU mainnet |
+| :--- | :--- |
+| Network | Zero Chill Units Mainnet |
+| Native currency | **ZCU**, 18 decimals |
+| Chain ID / network ID | **90031273** · `0x55dc4a9` |
+| Execution | Ethereum Virtual Machine |
+| Consensus | Scrypt PoW with AuxPoW merged-mining support |
+| Existing target block interval | **180 seconds** · actual arrival times vary |
+| Existing block reward | **212 ZCU** |
+| Existing difficulty schedule | **40-block** retarget interval |
+| Node-to-node port | **31347**; discovery settings depend on the reviewed node configuration |
+| Public RPC | [`https://node-zcu.honest.money`](https://node-zcu.honest.money) |
+| Explorer / mempool | [`https://mempool.zerochill.com`](https://mempool.zerochill.com) |
 
-### 4.1 Add ZCU Testnet Manually
-
-Open MetaMask and go to:
-
-`Settings` -> `Networks` -> `Add network` -> `Add a network manually`
-
-Use the following values:
-
-| Field | Value |
-|---|---|
-| Network name | ZCU Testnet |
-| New RPC URL | `https://rpc-testnet.zerochill.com` |
-| Chain ID | `21231273` |
-| Currency symbol | `ZCU` |
-| Block explorer URL | `https://scan-testnet.zerochill.com` |
-
-### 4.2 Add ZCU Mainnet Manually
-
-Open MetaMask and go to:
-
-`Settings` -> `Networks` -> `Add network` -> `Add a network manually`
-
-Use the following values:
-
-| Field | Value |
-|---|---|
-| Network name | ZCU Mainnet |
-| New RPC URL | `https://rpc.zerochill.com` |
-| Chain ID | `90031273` |
-| Currency symbol | `ZCU` |
-| Block explorer URL | `https://scan.zerochill.com` |
-
-### 4.3 Add ZCU Testnet Programmatically
-
-Web applications can request MetaMask or another EVM wallet to add ZCU Testnet with:
-
-```javascript
-await window.ethereum.request({
-  method: "wallet_addEthereumChain",
-  params: [{
-    chainId: "0x143f6a9",
-    chainName: "ZCU Testnet",
-    nativeCurrency: {
-      name: "Zero Chill Units",
-      symbol: "ZCU",
-      decimals: 18
-    },
-    rpcUrls: ["https://rpc-testnet.zerochill.com"],
-    blockExplorerUrls: ["https://scan-testnet.zerochill.com"]
-  }]
-});
-```
-
-### 4.4 Add ZCU Mainnet Programmatically
-
-Web applications can request MetaMask or another EVM wallet to add ZCU Mainnet with:
-
-```javascript
-await window.ethereum.request({
-  method: "wallet_addEthereumChain",
-  params: [{
-    chainId: "0x55dc4a9",
-    chainName: "ZCU Mainnet",
-    nativeCurrency: {
-      name: "Zero Chill Units",
-      symbol: "ZCU",
-      decimals: 18
-    },
-    rpcUrls: ["https://rpc.zerochill.com"],
-    blockExplorerUrls: ["https://scan.zerochill.com"]
-  }]
-});
-```
-
----
-
-## 5. Build ZCU GETH
-
-### 5.1 Requirements
-
-Recommended build environment:
-
-- Linux x86_64
-- Go 1.21.x
-- GNU Make
-- GCC / build-essential
-
-The source has been build-tested with:
+**Canonical genesis hash**
 
 ```text
-Go version: go1.21.13
-Target OS: linux
-Target arch: amd64
+0x5955f084185288486e2917322958294b47e4a94156f4d02bbb918dfdadcd515a
 ```
 
-### 5.2 Install Dependencies on Ubuntu 22.04
+Chain ID and genesis were read back from the public RPC on **November 29, 2026**. The links above match the official [ZCU developer hub](https://zerochill.com/build). Baseline economic values describe the existing source rules, not the withdrawn candidate. Public endpoint availability is not guaranteed by this README.
 
-```bash
-sudo apt update
-sudo apt install -y build-essential git golang make gcc g++
+### Proposed changes are not current settings
+
+| Parameter | Existing rules | Archived proposal — on hold |
+| :--- | :--- | :--- |
+| Required reward destination | Existing fixed destination | `0xa17442a688d38875063f46fd3ae2ba2f2e4a8c82` |
+| Target interval | 180 seconds | 30 seconds |
+| Reward per block | 212 ZCU | 35.33333333 ZCU |
+| Difficulty adjustment | Every 40 blocks | Per-block LWMA-1, 60-block window |
+| Activation | Existing rules | **No activation scheduled** |
+
+The proposed reward rounds one-sixth down: at the target cadence, expected issuance is **0.0000096 ZCU/day lower** than the existing **101,760 ZCU/day**, not higher. These are target-based calculations, not a prediction of observed daily production. The proposal remains subject to revision and audit.
+
+## How ZCU fits together
+
+```mermaid
+flowchart LR
+    Wallets[Wallets and applications] --> RPC[Wallet-safe ZCU JSON-RPC]
+    RPC --> Nodes[ZCU nodes]
+    Nodes --> EVM[EVM execution and ZCU state]
+    Nodes --> Explorer[Explorer and mempool indexing]
+    Explorer --> Wallets
+    Parent[Scrypt parent-chain work] --> Pool[Merged-mining pool]
+    Pool --> Aux[ZCU AuxPoW submission]
+    Aux --> Nodes
 ```
 
-Check Go:
+- **Wallets and applications** use EVM-compatible calls for balances, transactions, and contracts.
+- **Explorers and mempool services** answer indexed history and common network queries without making every app scan a node.
+- **Nodes** execute transactions and enforce ZCU's consensus and reward rules.
+- **Mining pools** use ZCU's custom AuxPoW interfaces; those interfaces are not ordinary wallet APIs.
 
-```bash
-go version
+For the wider integration policy, see **[how Honest Money apps should talk to the network](https://core.honest.money/chains/integration)**.
+
+## Connect a wallet or application
+
+Use this custom network in an EVM-compatible wallet such as MetaMask or Rabby:
+
+```text
+Network name:       Zero Chill Units Mainnet
+RPC URL:            https://node-zcu.honest.money
+Chain ID:           90031273
+Currency symbol:    ZCU
+Block explorer:     https://mempool.zerochill.com
 ```
 
-### 5.3 Compile GETH
+For applications, the same RPC can be used with Ethereum-compatible libraries such as ethers or viem. Verify the network before signing or broadcasting transactions. Keep signing keys in the wallet or a properly protected signing service—never in this repository.
 
-From the repository root:
+<details>
+<summary><strong>Read-only connection checks</strong></summary>
 
 ```bash
-cd source
+# Expected chain ID: 0x55dc4a9
+curl -sS https://node-zcu.honest.money \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}'
+
+# Compare result.hash with the canonical genesis above.
+curl -sS https://node-zcu.honest.money \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"eth_getBlockByNumber","params":["0x0",false]}'
+```
+
+These calls do not submit transactions or change node settings. A matching identity is not a substitute for checking endpoint health and trust.
+
+</details>
+
+## Build and review source
+
+**Use a disposable development environment, not a live node or the mining pool.** Compilation is not installation or deployment approval.
+
+The existing candidate was tested on Linux x86_64 with **Go 1.21.13** and a C build toolchain. That is a historical reproduction environment, not a claim that this old Go release is a current security recommendation. Toolchain modernization requires compatibility testing with this older Geth base.
+
+From the **repository root**—there is no `source/` wrapper:
+
+```bash
 make geth
-```
-
-The compiled binary should be created at:
-
-```bash
-./build/bin/geth
-```
-
-Check the binary:
-
-```bash
 ./build/bin/geth version
+
+# Focused source tests; allow time for consensus/miner packages.
+go test ./consensus/scrypt ./miner ./eth ./core ./params
 ```
 
-Expected output should identify GETH and show the build version, Go version, operating system, and architecture.
+The output is `build/bin/geth`. Do not copy it into a production service or initialize a production data directory based on this README. Use reviewed genesis, certificate, peer, and service configuration from the [developer hub](https://zerochill.com/build) and [chain documentation](https://core.honest.money/chains/zcu).
 
----
+### Source map
 
-## 6. Run a ZCU Testnet Node
+| Directory | Responsibility |
+| :--- | :--- |
+| `cmd/geth/` | Client command-line entry point |
+| `consensus/scrypt/` | Scrypt consensus and AuxPoW interfaces |
+| `core/` · `params/` | Chain state, validation, and network parameters |
+| `eth/` · `miner/` | Ethereum-compatible services and mining integration |
+| `p2p/` · `node/` · `rpc/` | Peer transport, node lifecycle, and RPC |
+| `accounts/` · `signer/` | Account and signing infrastructure |
+| `tests/` · `docs/` | Test support and technical documentation |
+| `review/` on the review branch | Archived candidate and auditor evidence—not active consensus code |
 
-The following example shows a local ZCU Testnet node setup. Adjust paths, ports, and peer configuration as needed for your environment.
-
-### 6.1 Build GETH
-
-```bash
-cd source
-make geth
-```
-
-### 6.2 Create a Testnet Data Directory
-
-```bash
-sudo mkdir -p /opt/zcu-testnet/node
-sudo chown -R "$USER":"$USER" /opt/zcu-testnet
-```
-
-### 6.3 Initialize the Testnet Genesis
-
-Use the ZCU Testnet genesis file provided by the project or deployment package.
-
-```bash
-./build/bin/geth init   --datadir /opt/zcu-testnet/node   /path/to/zcu-testnet-genesis.json
-```
-
-### 6.4 Start a Testnet Node
-
-```bash
-./build/bin/geth   --datadir /opt/zcu-testnet/node   --networkid 21231273   --port 31347   --syncmode full   --snapshot=false   --http   --http.addr 127.0.0.1   --http.port 8747   --http.api eth,net,web3,miner,admin,scrypt   --ws   --ws.addr 127.0.0.1   --ws.port 8748   --ws.api eth,net,web3
-```
-
-This example binds RPC and WebSocket services to `127.0.0.1` only. Do not expose unlocked or administrative RPC endpoints directly to the public internet.
-
-### 6.5 Confirm Testnet Chain ID
-
-Attach to the local node:
-
-```bash
-./build/bin/geth attach /opt/zcu-testnet/node/geth.ipc
-```
-
-Inside the console:
-
-```javascript
-eth.chainId()
-```
-
-Expected Testnet chain ID:
-
-```text
-21231273
-```
-
----
-
-## 7. Run a ZCU Mainnet Node
-
-The following example shows a local ZCU Mainnet node setup. Adjust paths, ports, and peer configuration as needed for your environment.
-
-### 7.1 Build GETH
-
-```bash
-cd source
-make geth
-```
-
-### 7.2 Create a Mainnet Data Directory
-
-```bash
-sudo mkdir -p /opt/zcu-mainnet/node
-sudo chown -R "$USER":"$USER" /opt/zcu-mainnet
-```
-
-### 7.3 Initialize the Mainnet Genesis
-
-Use the ZCU Mainnet genesis file provided by the project or deployment package.
-
-```bash
-./build/bin/geth init   --datadir /opt/zcu-mainnet/node   /path/to/zcu-mainnet-genesis.json
-```
-
-### 7.4 Start a Mainnet Node
-
-```bash
-./build/bin/geth   --datadir /opt/zcu-mainnet/node   --networkid 90031273   --port 30347   --syncmode full   --snapshot=false   --http   --http.addr 127.0.0.1   --http.port 8547   --http.api eth,net,web3,miner,admin,scrypt   --ws   --ws.addr 127.0.0.1   --ws.port 8548   --ws.api eth,net,web3
-```
-
-This example keeps RPC and WebSocket services bound to localhost. If public RPC access is required, place it behind a properly configured reverse proxy, firewall, and rate limiter.
-
-### 7.5 Confirm Mainnet Chain ID
-
-Attach to the local node:
-
-```bash
-./build/bin/geth attach /opt/zcu-mainnet/node/geth.ipc
-```
-
-Inside the console:
-
-```javascript
-eth.chainId()
-```
-
-Expected Mainnet chain ID:
-
-```text
-90031273
-```
-
----
-
-## 8. Mining and AuxPoW Notes
-
-ZCU supports Scrypt proof-of-work with AuxPoW merged-mining support.
-
-Mining and pool integration use custom Scrypt AuxPoW RPC methods:
+### Pool integration
 
 ```text
 scrypt_createAuxBlock
 scrypt_submitAuxBlock
 ```
 
-AuxPoW commitment markers:
+AuxPoW markers include `ZCUAUX1` and `ZCUAUXCOMMIT`. Any change to proof parsing or difficulty must be tested against actual pool submissions and historical blocks. Keep pool management private; do not publish mining RPC credentials or change stratum as part of a chain-client documentation update.
 
-```text
-ZCUAUX1
-ZCUAUXCOMMIT
-```
+## Security and contribution boundaries
 
-These are intended for compatible pool software and merged-mining infrastructure. Ordinary users adding ZCU to MetaMask or running a non-mining node do not need to use these methods directly.
+- **Review first.** Keep work on a separate branch and use a pull request. Consensus changes require regression cases, historical compatibility, and auditor sign-off before rollout.
+- **Keep management private.** Never expose `admin`, `debug`, `personal`, unlocked-account controls, or pool management as public wallet APIs. HTTPS and origin checks alone are not authentication.
+- **Keep secrets out of Git.** No wallet seeds, private keys, keystores, node credentials, environment files, or credential-bearing runtime configs.
+- **Preserve production.** No data-directory wipe, genesis replacement, certificate rotation, daemon swap, or pool restart without a separately reviewed operating plan.
+- **Do not publish sensitive new exploit details in an issue.** Arrange private disclosure with the repository maintainers. The inherited [`SECURITY.md`](SECURITY.md) describes upstream Ethereum's policy; it is not a ZCU-specific support or release guarantee.
 
----
+Known open findings and compatibility tradeoffs are recorded in the [audit assessment](https://github.com/blockchainmint1/hme-zcu-geth/blob/review/zcu-audit-hold-2026-11-29/review/zcu-audit-hold-2026-11-29/audit-assessment.md). Nothing here claims that ZCU has passed a full production security audit.
 
-## 9. Repository Layout
+## One ecosystem. Connected tools.
 
-```text
-source/
-  cmd/
-  consensus/
-  core/
-  eth/
-  miner/
-  params/
-  signer/
-  build/
+| Network / resource | Where to explore |
+| :--- | :--- |
+| **ZCU · Zero Chill Units** | [Build on ZCU](https://zerochill.com/build) · [ZCU chain workspace](https://core.honest.money/chains/zcu) |
+| **TXC · TEXITcoin** | [TEXITcoin developer resources](https://texitcoin.org/build) · [TXC chain workspace](https://core.honest.money/chains/txc) |
+| **ISK · Iskandercoin** | [ISK chain workspace](https://core.honest.money/chains/isk) |
+| **Honest Money tools** | [Chain hub](https://core.honest.money/chains) · [Application integration guide](https://core.honest.money/chains/integration) |
+| **Ecosystem participation** | [Honest Money](https://honest.money) · [Current ecosystem API reference](https://honest.money/api) |
 
-docs/
-  SECURITY-NOTES.md
-  CREDENTIAL-SCAN-NOTES.md
+Building a wallet, explorer, app, or service? Use the current ecosystem reference for member sign-in and other shared services. Honest Money member identity is separate from control of a blockchain signing key.
 
-README.md
-```
+## License and provenance
 
-Main source code is under:
-
-```text
-source/
-```
-
-Build from:
-
-```bash
-cd source
-make geth
-```
+ZCU builds on **[go-ethereum](https://github.com/ethereum/go-ethereum)**. Preserve upstream attribution and review [`COPYING`](COPYING), [`COPYING.LESSER`](COPYING.LESSER), and file-level license headers before reuse or distribution. See [`AUTHORS`](AUTHORS) for upstream contributors. This documentation does not replace the applicable source licenses.
 
 ---
 
-## 10. Operational Notes
+<div align="center">
 
-Recommended node operation practices:
+**Part of the [honest.money ecosystem](https://honest.money)**
 
-- Use separate data directories for testnet and mainnet.
-- Use separate ports for testnet and mainnet nodes.
-- Keep RPC bound to `127.0.0.1` unless intentionally publishing it.
-- Put public RPC behind a reverse proxy and firewall.
-- Do not expose administrative APIs publicly.
-- Do not expose unlocked accounts over RPC.
-- Keep keys, keystores, node keys, and runtime secrets outside the repository.
-- Back up keys securely before running production infrastructure.
+[Terms](https://honest.money/terms) · [Privacy](https://honest.money/privacy) · [Manifesto](https://honest.money/manifesto)
 
----
-
-## 11. Security Notes
-
-Recommended security practices:
-
-- Do not commit `.env` files.
-- Do not commit wallet files.
-- Do not commit keystore files.
-- Do not commit node keys.
-- Do not commit TLS/private key files.
-- Do not commit runtime configs containing credentials.
-- Do not expose `admin`, `miner`, `personal`, or other sensitive RPC APIs publicly.
-- Use HTTPS for public RPC endpoints.
-- Use firewall rules and rate limiting for public infrastructure.
-- Review RPC exposure carefully before enabling mining or administrative methods.
-
----
-
-## 12. License
-
-Use the applicable upstream and project license terms for this source tree. Review included source headers and license files before distribution.
+</div>
