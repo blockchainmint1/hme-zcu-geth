@@ -9,9 +9,10 @@
 [![EVM compatible](https://img.shields.io/badge/Execution-EVM-16876A?style=flat-square)](https://zerochill.com/build)
 [![Scrypt AuxPoW](https://img.shields.io/badge/Consensus-Scrypt%20%2B%20AuxPoW-30363D?style=flat-square)](#how-zcu-fits-together)
 [![Chain ID](https://img.shields.io/badge/Mainnet-90031273-1976D2?style=flat-square)](#mainnet-at-a-glance)
-[![Review only](https://img.shields.io/badge/Network%20upgrade-ON%20HOLD-B42318?style=flat-square)](#development-status--read-this-first)
+[![Source merged](https://img.shields.io/badge/Review3%20source-MERGED-16876A?style=flat-square)](#development-status--read-this-first)
+[![No activation](https://img.shields.io/badge/Mainnet%20activation-NOT%20SCHEDULED-B42318?style=flat-square)](#development-status--read-this-first)
 
-[Developer hub](https://zerochill.com/build) · [Block explorer](https://mempool.zerochill.com) · [Chain documentation](https://core.honest.money/chains/zcu) · [Auditor review](https://github.com/blockchainmint1/hme-zcu-geth/pull/1)
+[Developer hub](https://zerochill.com/build) · [Block explorer](https://mempool.zerochill.com) · [Chain documentation](https://core.honest.money/chains/zcu) · [Merged source PR](https://github.com/blockchainmint1/hme-zcu-geth/pull/2)
 
 </div>
 
@@ -31,22 +32,23 @@ This repository is the owner-selected home for **ZCU chain development, source r
 ## Development status — read this first
 
 > [!WARNING]
-> **All proposed ZCU network upgrades are paused pending audit review. No activation is scheduled.**
-> The former block **68,920** target and its date estimate are withdrawn. A review branch is not a release, and publishing source evidence is not permission to merge, install, or activate it.
+> **The audited review3 source is merged, but no mainnet activation is scheduled and no production rollout is approved.**
+> The former block **68,920** target and its date estimate remain withdrawn. Merging source is not a release, deployment, or activation.
 
 | Workstream | Current status |
 | :--- | :--- |
-| Existing source baseline | Geth-derived 1.10.26 code; baseline commit `a877cbb27062ff7f42f8336075a911d1dc18ed4b` |
-| Combined network candidate | **Review2**: per-chain wallet/reward/spacing configuration, padded LWMA-1, single-child commitments, and bounded header data |
-| Network access decision | **Open public peering** selected by the owner; review2 removes certificate gating and ignores legacy certificate flags |
-| Audit remediation | **Approved as the release-candidate code baseline** at commit `6a857f80`; nine-package tests, clean reproduction, real private Scrypt imports, and a full 68,487-block historical replay all passed |
-| Release and rollout | **On hold**; code baseline approved, and the open two-node peer/sync rehearsal now passes. What remains is operational: real Yiimp rehearsal, height-aware confirmations, source integration, and a coordinated rollout |
+| Original source baseline | Geth-derived 1.10.26 code; baseline commit `a877cbb27062ff7f42f8336075a911d1dc18ed4b` |
+| Merged source | Protected PR #2 merged review3 at main commit `a73df0087d8175b743e42a71a3b95533cea1f7fc` |
+| Combined network candidate | Per-chain wallet/reward/spacing configuration, padded LWMA-1, single-child commitments, and bounded header data |
+| Network access decision | **Open public peering** selected by the owner; certificate gating removed and legacy certificate flags ignored |
+| Verification | Nine-package tests, vet, merged-source byte comparison, fresh binary build, real private Scrypt imports, full historical replay, and open two-node sync all passed |
+| Release and rollout | **On hold**; fresh Ubuntu 24.04 Yiimp rehearsal, height-aware confirmations, coordinated fleet/genesis migration, and final operational sign-off remain |
 
-The review2 candidate must **not** be deployed from this branch. Passing private tests do not establish production safety, live-pool compatibility, or approval for a new activation.
+Do **not** deploy from this branch or infer activation approval from the source merge. Passing tests does not establish live-pool compatibility or production readiness.
 
 ### For the auditor
 
-Start with **[draft review #1](https://github.com/blockchainmint1/hme-zcu-geth/pull/1)** and the **[review2 package](https://github.com/blockchainmint1/hme-zcu-geth/tree/review/zcu-audit-hold-2026-11-29/review/zcu-review2-2026-11-29)**.
+Start with **[merged source PR #2](https://github.com/blockchainmint1/hme-zcu-geth/pull/2)**, the **[source-merge and fresh-EC2 package](https://github.com/blockchainmint1/hme-zcu-geth/tree/review/zcu-audit-hold-2026-11-29/review/zcu-source-merge-2026-11-29)**, and the historical **[review2 package](https://github.com/blockchainmint1/hme-zcu-geth/tree/review/zcu-audit-hold-2026-11-29/review/zcu-review2-2026-11-29)**.
 
 Review2 contains the standalone tested patch, checksum-pinned reproduction scripts, detailed audit response, private real-proof evidence, and checksums. It supersedes review1 and applies directly to base commit `a877cbb27062ff7f42f8336075a911d1dc18ed4b`. Earlier packages remain immutable historical evidence.
 
