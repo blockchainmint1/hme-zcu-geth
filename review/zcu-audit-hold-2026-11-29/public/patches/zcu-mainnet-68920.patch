@@ -1,0 +1,618 @@
+diff --git a/consensus/scrypt/api.go b/consensus/scrypt/api.go
+index c5c9406..be4e471 100644
+--- a/consensus/scrypt/api.go
++++ b/consensus/scrypt/api.go
+@@ -57,11 +57,13 @@ func (api *API) CreateAuxBlock(address string) (*AuxBlockResult, error) {
+ 		return nil, errors.New("scrypt: current header unavailable")
+ 	}
+ 
++	number := new(big.Int).Add(parent.Number, common.Big1)
++	targetSpacing := ScryptTargetSpacingSecondsAt(api.chain.Config(), number)
+ 	header := &types.Header{
+ 		ParentHash: parent.Hash(),
+-		Number:     new(big.Int).Add(parent.Number, common.Big1),
+-		Time:       parent.Time + scryptTargetSpacingSeconds,
+-		Difficulty: api.scrypt.CalcDifficulty(api.chain, parent.Time+scryptTargetSpacingSeconds, parent),
++		Number:     number,
++		Time:       parent.Time + targetSpacing,
++		Difficulty: api.scrypt.CalcDifficulty(api.chain, parent.Time+targetSpacing, parent),
+ 		GasLimit:   parent.GasLimit,
+ 		Coinbase:   common.Address{},
+ 		Extra:      nil,
+diff --git a/consensus/scrypt/consensus.go b/consensus/scrypt/consensus.go
+index a2a588b..99faf80 100644
+--- a/consensus/scrypt/consensus.go
++++ b/consensus/scrypt/consensus.go
+@@ -146,6 +146,9 @@ func (r *batchHeaderReader) GetHeaderByNumber(number uint64) *types.Header {
+ }
+ 
+ func requiredCoinbase(config *params.ChainConfig, number *big.Int) (common.Address, bool) {
++	if isZCUMainnetUpgradeActive(config, number) {
++		return zcuMainnetUpgradeCoinbase, true
++	}
+ 	if config == nil {
+ 		return common.Address{}, false
+ 	}
+@@ -328,7 +331,7 @@ func (s *Scrypt) Prepare(chain consensus.ChainHeaderReader, header *types.Header
+ // Finalize accumulates the block reward and commits the final state root.
+ // Zero Chill Units does not pay uncle rewards and does not allow uncle headers.
+ func (s *Scrypt) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, txs []*types.Transaction, uncles []*types.Header) {
+-	accumulateRewards(state, header)
++	accumulateRewards(chain.Config(), state, header)
+ 	header.Root = state.IntermediateRoot(chain.Config().IsEIP158(header.Number))
+ }
+ 
+@@ -387,6 +390,10 @@ func (s *Scrypt) CalcDifficulty(chain consensus.ChainHeaderReader, time uint64,
+ 		return new(big.Int).Set(PlaceholderDifficulty)
+ 	}
+ 
++	if isZCUMainnetUpgradeActive(chain.Config(), new(big.Int).SetUint64(nextNumber)) {
++		return calculateNextZCUMainnetLWMA(chain, parent, nextNumber)
++	}
++
+ 	if nextNumber == 0 || nextNumber%scryptDifficultyAdjustmentInterval != 0 {
+ 		return new(big.Int).Set(parent.Difficulty)
+ 	}
+@@ -545,6 +552,6 @@ func targetToDifficultyAt(target *big.Int, blockNumber uint64) *big.Int {
+ 
+ // accumulateRewards credits the coinbase of the given block with the static
+ // block reward. No uncle rewards: Zero Chill Units disallows uncles in Phase 3.
+-func accumulateRewards(state *state.StateDB, header *types.Header) {
+-	state.AddBalance(header.Coinbase, new(big.Int).Set(BlockReward))
++func accumulateRewards(config *params.ChainConfig, state *state.StateDB, header *types.Header) {
++	state.AddBalance(header.Coinbase, blockRewardAt(config, header.Number))
+ }
+diff --git a/consensus/scrypt/zcu_mainnet_upgrade.go b/consensus/scrypt/zcu_mainnet_upgrade.go
+new file mode 100644
+index 0000000..d324f3e
+--- /dev/null
++++ b/consensus/scrypt/zcu_mainnet_upgrade.go
+@@ -0,0 +1,134 @@
++package scrypt
++
++import (
++	"math/big"
++
++	"github.com/ethereum/go-ethereum/consensus"
++	"github.com/ethereum/go-ethereum/core/types"
++	"github.com/ethereum/go-ethereum/params"
++)
++
++const (
++	zcuMainnetChainID                 = params.ZCUMainnetChainID
++	zcuMainnetUpgradeActivationHeight = params.ZCUMainnetUpgradeActivationHeight
++
++	zcuMainnetUpgradeTargetSpacingSeconds = uint64(30)
++	zcuMainnetUpgradeLWMAWindow           = uint64(60)
++	zcuMainnetUpgradeDifficultyDivisor    = uint64(6)
++)
++
++var (
++	zcuMainnetUpgradeCoinbase = params.ZCUMainnetUpgradeCoinbaseAddress
++	// 35.33333333 ZCU, rounded down to the nearest 10^-8 ZCU. This keeps
++	// expected daily issuance 0.0000096 ZCU below the legacy 101,760 ZCU.
++	zcuMainnetUpgradeBlockReward = new(big.Int).Mul(big.NewInt(3533333333), big.NewInt(1e10))
++)
++
++func isZCUMainnetUpgradeActive(config *params.ChainConfig, number *big.Int) bool {
++	return config.IsZCUMainnetUpgradeActive(number)
++}
++
++// ScryptTargetSpacingSecondsAt returns the target spacing for a block. The
++// no-argument ScryptTargetSpacingSeconds function retains the legacy value for
++// compatibility; mining RPCs must use this height-aware form.
++func ScryptTargetSpacingSecondsAt(config *params.ChainConfig, number *big.Int) uint64 {
++	if isZCUMainnetUpgradeActive(config, number) {
++		return zcuMainnetUpgradeTargetSpacingSeconds
++	}
++	return scryptTargetSpacingSeconds
++}
++
++// ScryptRetargetIntervalAt reports one block once LWMA activates, or the
++// legacy 40-block interval before activation.
++func ScryptRetargetIntervalAt(config *params.ChainConfig, number *big.Int) uint64 {
++	if isZCUMainnetUpgradeActive(config, number) {
++		return 1
++	}
++	return scryptDifficultyAdjustmentInterval
++}
++
++func blockRewardAt(config *params.ChainConfig, number *big.Int) *big.Int {
++	if isZCUMainnetUpgradeActive(config, number) {
++		return new(big.Int).Set(zcuMainnetUpgradeBlockReward)
++	}
++	return new(big.Int).Set(BlockReward)
++}
++
++// calculateNextZCUMainnetLWMA activates 30-second LWMA-1 difficulty without
++// mixing 180-second historical intervals into the new averaging window.
++// At activation, difficulty is divided by six to approximate the same hashrate
++// at the sixfold-faster target. Later blocks use up to 60 post-activation
++// blocks, with partial windows until all 60 are available.
++func calculateNextZCUMainnetLWMA(chain consensus.ChainHeaderReader, parent *types.Header, nextNumber uint64) *big.Int {
++	if parent == nil || parent.Number == nil || parent.Difficulty == nil || parent.Difficulty.Sign() <= 0 {
++		return new(big.Int).Set(PlaceholderDifficulty)
++	}
++	if nextNumber == zcuMainnetUpgradeActivationHeight {
++		difficulty := new(big.Int).Div(new(big.Int).Set(parent.Difficulty), new(big.Int).SetUint64(zcuMainnetUpgradeDifficultyDivisor))
++		if difficulty.Sign() <= 0 {
++			return new(big.Int).Set(PlaceholderDifficulty)
++		}
++		return difficulty
++	}
++	if nextNumber < zcuMainnetUpgradeActivationHeight+1 || parent.Number.Uint64()+1 != nextNumber {
++		return new(big.Int).Set(parent.Difficulty)
++	}
++
++	// Collect newest-to-oldest, stopping at activation so old 180-second
++	// intervals can never leak into the new 30-second LWMA.
++	headers := make([]*types.Header, 0, zcuMainnetUpgradeLWMAWindow)
++	for header := parent; header != nil && header.Number != nil && header.Number.IsUint64() && header.Number.Uint64() >= zcuMainnetUpgradeActivationHeight && uint64(len(headers)) < zcuMainnetUpgradeLWMAWindow; {
++		headers = append(headers, header)
++		if header.Number.Uint64() == zcuMainnetUpgradeActivationHeight {
++			break
++		}
++		header = chain.GetHeader(header.ParentHash, header.Number.Uint64()-1)
++	}
++	if len(headers) == 0 {
++		return new(big.Int).Set(parent.Difficulty)
++	}
++	for left, right := 0, len(headers)-1; left < right; left, right = left+1, right-1 {
++		headers[left], headers[right] = headers[right], headers[left]
++	}
++	first := headers[0]
++	beforeFirst := chain.GetHeader(first.ParentHash, first.Number.Uint64()-1)
++	if beforeFirst == nil {
++		return new(big.Int).Set(parent.Difficulty)
++	}
++
++	n := uint64(len(headers))
++	targetSpacing := zcuMainnetUpgradeTargetSpacingSeconds
++	k := n * (n + 1) * targetSpacing / 2
++	sumTarget := new(big.Int)
++	weightedTime := uint64(0)
++	previousTimestamp := beforeFirst.Time
++	for i, header := range headers {
++		if header.Difficulty == nil || header.Difficulty.Sign() <= 0 {
++			return new(big.Int).Set(parent.Difficulty)
++		}
++		thisTimestamp := header.Time
++		if thisTimestamp <= previousTimestamp {
++			thisTimestamp = previousTimestamp + 1
++		}
++		solveTime := thisTimestamp - previousTimestamp
++		if solveTime > 6*targetSpacing {
++			solveTime = 6 * targetSpacing
++		}
++		weightedTime += solveTime * uint64(i+1)
++		sumTarget.Add(sumTarget, difficultyToTargetAt(header.Difficulty, header.Number.Uint64()))
++		previousTimestamp = thisTimestamp
++	}
++
++	// nextTarget = average(target) * weightedTime / k. Delay division until
++	// after multiplication to avoid the precision loss of dividing each target.
++	nextTarget := new(big.Int).Mul(sumTarget, new(big.Int).SetUint64(weightedTime))
++	denominator := new(big.Int).SetUint64(k * n)
++	nextTarget.Div(nextTarget, denominator)
++	if nextTarget.Sign() <= 0 {
++		nextTarget = big.NewInt(1)
++	}
++	if nextTarget.Cmp(scryptPowLimitTarget) > 0 {
++		nextTarget = new(big.Int).Set(scryptPowLimitTarget)
++	}
++	return targetToDifficultyAt(nextTarget, nextNumber)
++}
+diff --git a/consensus/scrypt/zcu_mainnet_upgrade_test.go b/consensus/scrypt/zcu_mainnet_upgrade_test.go
+new file mode 100644
+index 0000000..1930814
+--- /dev/null
++++ b/consensus/scrypt/zcu_mainnet_upgrade_test.go
+@@ -0,0 +1,338 @@
++package scrypt
++
++import (
++	"math/big"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/ethereum/go-ethereum/common"
++	"github.com/ethereum/go-ethereum/core/rawdb"
++	"github.com/ethereum/go-ethereum/core/state"
++	"github.com/ethereum/go-ethereum/core/types"
++	"github.com/ethereum/go-ethereum/params"
++)
++
++func mainnetUpgradeTestConfig() *params.ChainConfig {
++	config := testConfig()
++	config.ChainID = new(big.Int).SetUint64(zcuMainnetChainID)
++	config.Scrypt.RequiredCoinbaseAddress = common.HexToAddress("0xe3Aa1b921b0865E4092EB2CE2672Fcac3990Bdfe")
++	config.Scrypt.RequiredCoinbaseActivationHeight = big.NewInt(1)
++	return config
++}
++
++func TestZCUMainnetUpgradeCoinbaseBoundary(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacy := config.Scrypt.RequiredCoinbaseAddress
++	for _, test := range []struct {
++		height uint64
++		want   common.Address
++	}{
++		{zcuMainnetUpgradeActivationHeight - 1, legacy},
++		{zcuMainnetUpgradeActivationHeight, zcuMainnetUpgradeCoinbase},
++		{zcuMainnetUpgradeActivationHeight + 1, zcuMainnetUpgradeCoinbase},
++	} {
++		got, ok := requiredCoinbase(config, new(big.Int).SetUint64(test.height))
++		if !ok || got != test.want {
++			t.Fatalf("height %d coinbase = %s, %v; want %s, true", test.height, got.Hex(), ok, test.want.Hex())
++		}
++	}
++}
++
++func TestZCUMainnetUpgradeRejectsOldCoinbase(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	parent := testParentHeader()
++	parent.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	parent.Difficulty = big.NewInt(600)
++	header := testChildHeader(config, parent)
++	header.Coinbase = config.Scrypt.RequiredCoinbaseAddress
++	chain := newTestChain(config, parent)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	err := engine.verifyHeader(chain, header, parent, false, false, time.Now().Unix())
++	if err == nil || !strings.Contains(err.Error(), "wrong coinbase") {
++		t.Fatalf("error = %v, want old coinbase rejection", err)
++	}
++}
++
++func TestZCUMainnetUpgradeRewardBoundary(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacyWant := new(big.Int).Mul(big.NewInt(212), big.NewInt(1e18))
++	upgradeWant := new(big.Int).Mul(big.NewInt(3533333333), big.NewInt(1e10))
++	if got := blockRewardAt(config, new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight-1)); got.Cmp(legacyWant) != 0 {
++		t.Fatalf("legacy reward = %s, want %s", got, legacyWant)
++	}
++	if got := blockRewardAt(config, new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight)); got.Cmp(upgradeWant) != 0 {
++		t.Fatalf("upgrade reward = %s, want %s (35.33333333 ZCU)", got, upgradeWant)
++	}
++	legacyDaily := new(big.Int).Mul(legacyWant, big.NewInt(480))
++	upgradeDaily := new(big.Int).Mul(upgradeWant, big.NewInt(2880))
++	if upgradeDaily.Cmp(legacyDaily) >= 0 {
++		t.Fatalf("upgrade daily issuance %s must be slightly below legacy %s", upgradeDaily, legacyDaily)
++	}
++	wantReduction := big.NewInt(9600000000000) // 0.0000096 ZCU in wei
++	if got := new(big.Int).Sub(legacyDaily, upgradeDaily); got.Cmp(wantReduction) != 0 {
++		t.Fatalf("daily issuance reduction = %s wei, want %s", got, wantReduction)
++	}
++}
++
++func TestZCUMainnetUpgradeCadenceBoundary(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	before := new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	at := new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight)
++	if got := ScryptTargetSpacingSecondsAt(config, before); got != 180 {
++		t.Fatalf("legacy target = %d, want 180", got)
++	}
++	if got := ScryptTargetSpacingSecondsAt(config, at); got != 30 {
++		t.Fatalf("upgrade target = %d, want 30", got)
++	}
++	if got := ScryptRetargetIntervalAt(config, before); got != 40 {
++		t.Fatalf("legacy retarget interval = %d, want 40", got)
++	}
++	if got := ScryptRetargetIntervalAt(config, at); got != 1 {
++		t.Fatalf("LWMA retarget interval = %d, want 1", got)
++	}
++}
++
++func TestZCUMainnetUpgradeActivationDividesDifficultyBySix(t *testing.T) {
++	for _, test := range []struct{ parent, want int64 }{{600, 100}, {601, 100}, {5, 1}} {
++		config := mainnetUpgradeTestConfig()
++		parent := testParentHeader()
++		parent.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++		parent.Difficulty = big.NewInt(test.parent)
++		chain := newTestChain(config, parent)
++		engine := New(Config{PowMode: ModeFake}, nil, false)
++		if got := engine.CalcDifficulty(chain, parent.Time+30, parent); got.Cmp(big.NewInt(test.want)) != 0 {
++			t.Fatalf("parent difficulty %d: activation difficulty = %v, want %d", test.parent, got, test.want)
++		}
++	}
++}
++
++func TestZCUMainnetUpgradeLWMAExcludesLegacyHistory(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacy := testParentHeader()
++	legacy.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	legacy.Time = 1000000
++	legacy.Difficulty = big.NewInt(999999)
++	activation := testChildHeader(config, legacy)
++	activation.Time = legacy.Time + 30
++	activation.Difficulty = big.NewInt(100)
++	chain := newTestChain(config, legacy, activation)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	if got := engine.CalcDifficulty(chain, activation.Time+30, activation); got.Cmp(big.NewInt(100)) != 0 {
++		t.Fatalf("first post-activation difficulty = %v, want 100; legacy history leaked into LWMA", got)
++	}
++}
++
++func TestZCUMainnetUpgradeLWMAUniformAndFastBlocks(t *testing.T) {
++	for _, test := range []struct {
++		name      string
++		solveTime uint64
++		want      *big.Int
++	}{
++		{"one-second startup has documented 30x response", 1, big.NewInt(3000)},
++		{"15-second blocks double difficulty", 15, big.NewInt(200)},
++		{"30-second blocks retain difficulty", 30, big.NewInt(100)},
++		{"180-second cap produces one-sixth difficulty", 180, big.NewInt(17)},
++		{"1000-second interval uses same 180-second cap", 1000, big.NewInt(17)},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			config := mainnetUpgradeTestConfig()
++			legacy := testParentHeader()
++			legacy.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++			legacy.Time = 1000000
++			legacy.Difficulty = big.NewInt(999999)
++			activation := testChildHeader(config, legacy)
++			activation.Time = legacy.Time + test.solveTime
++			activation.Difficulty = big.NewInt(100)
++			chain := newTestChain(config, legacy, activation)
++			engine := New(Config{PowMode: ModeFake}, nil, false)
++			if got := engine.CalcDifficulty(chain, activation.Time+test.solveTime, activation); got.Cmp(test.want) != 0 {
++				t.Fatalf("difficulty = %v, want %v", got, test.want)
++			}
++		})
++	}
++}
++
++func TestZCUMainnetUpgradeLWMAFullWindow(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacy := testParentHeader()
++	legacy.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	legacy.Time = 1000000
++	legacy.Difficulty = big.NewInt(600)
++	headers := []*types.Header{legacy}
++	parent := legacy
++	for i := uint64(0); i < zcuMainnetUpgradeLWMAWindow; i++ {
++		header := testChildHeader(config, parent)
++		header.Time = parent.Time + 30
++		header.Difficulty = big.NewInt(100)
++		headers = append(headers, header)
++		parent = header
++	}
++	chain := newTestChain(config, headers...)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	if got := engine.CalcDifficulty(chain, parent.Time+30, parent); got.Cmp(big.NewInt(100)) != 0 {
++		t.Fatalf("full-window difficulty = %v, want 100", got)
++	}
++}
++
++func TestZCUMainnetUpgradeCoinbaseDoesNotDependOnLegacyConfig(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	config.Scrypt = &params.ScryptConfig{}
++	at := new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight)
++	got, ok := config.RequiredCoinbase(at)
++	if !ok || got != zcuMainnetUpgradeCoinbase {
++		t.Fatalf("worker-visible coinbase = %s, %v; want %s, true", got.Hex(), ok, zcuMainnetUpgradeCoinbase.Hex())
++	}
++}
++
++func TestZCUMainnetUpgradeOtherChainIDUnchanged(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	config.ChainID = big.NewInt(90031274)
++	at := new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight)
++	if got := ScryptTargetSpacingSecondsAt(config, at); got != 180 {
++		t.Fatalf("other chain target = %d, want 180", got)
++	}
++	if got := blockRewardAt(config, at); got.Cmp(BlockReward) != 0 {
++		t.Fatalf("other chain reward = %v, want %v", got, BlockReward)
++	}
++	got, ok := requiredCoinbase(config, at)
++	if !ok || got != config.Scrypt.RequiredCoinbaseAddress {
++		t.Fatalf("other chain coinbase = %s, %v; want legacy configured wallet", got.Hex(), ok)
++	}
++}
++
++func TestZCUMainnetUpgradeLWMAMixedExactVector(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacy := testParentHeader()
++	legacy.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	legacy.Time = 1000000
++	legacy.Difficulty = big.NewInt(600)
++	headers := []*types.Header{legacy}
++	parent := legacy
++	for _, step := range []struct {
++		solveTime  uint64
++		difficulty int64
++	}{{30, 100}, {45, 200}, {60, 400}} {
++		header := testChildHeader(config, parent)
++		header.Time = parent.Time + step.solveTime
++		header.Difficulty = big.NewInt(step.difficulty)
++		headers = append(headers, header)
++		parent = header
++	}
++	chain := newTestChain(config, headers...)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	// Independently calculated: sum(P/difficulty) * 300 / 540, then the
++	// post-fork ceiling inverse. Reversed or equal weighting does not yield 103.
++	if got := engine.CalcDifficulty(chain, parent.Time+30, parent); got.Cmp(big.NewInt(103)) != 0 {
++		t.Fatalf("mixed three-sample LWMA difficulty = %v, want exact vector 103", got)
++	}
++}
++
++func TestZCUMainnetUpgradeLWMAFirstWindowEviction(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacy := testParentHeader()
++	legacy.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	legacy.Time = 1000000
++	legacy.Difficulty = big.NewInt(600)
++	headers := []*types.Header{legacy}
++	parent := legacy
++	for i := uint64(0); i <= zcuMainnetUpgradeLWMAWindow; i++ {
++		header := testChildHeader(config, parent)
++		header.Time = parent.Time + 30
++		header.Difficulty = big.NewInt(100)
++		if i == 0 {
++			header.Time = parent.Time + 180
++			header.Difficulty = big.NewInt(999999)
++		}
++		headers = append(headers, header)
++		parent = header
++	}
++	chain := newTestChain(config, headers...)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	firstFullParent := headers[zcuMainnetUpgradeLWMAWindow]
++	if firstFullParent.Number.Uint64() != 68979 {
++		t.Fatalf("first full-window parent = %d, want 68979", firstFullParent.Number.Uint64())
++	}
++	firstFull := engine.CalcDifficulty(chain, firstFullParent.Time+30, firstFullParent)
++	if firstFull.Cmp(big.NewInt(100)) == 0 {
++		t.Fatal("activation outlier unexpectedly had no effect at block 68980")
++	}
++	if parent.Number.Uint64() != 68980 {
++		t.Fatalf("eviction parent = %d, want 68980", parent.Number.Uint64())
++	}
++	if got := engine.CalcDifficulty(chain, parent.Time+30, parent); got.Cmp(big.NewInt(100)) != 0 {
++		t.Fatalf("block 68981 difficulty = %v, want 100 after activation sample eviction", got)
++	}
++}
++
++func TestZCUMainnetUpgradeLWMAOneSecondAndPowLimit(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacy := testParentHeader()
++	legacy.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	legacy.Time = 1000000
++	activation := testChildHeader(config, legacy)
++	activation.Time = legacy.Time + 1000
++	activation.Difficulty = big.NewInt(1)
++	chain := newTestChain(config, legacy, activation)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	if got := engine.CalcDifficulty(chain, activation.Time+30, activation); got.Cmp(big.NewInt(1)) != 0 {
++		t.Fatalf("pow-limit clamp difficulty = %v, want 1", got)
++	}
++}
++
++func TestZCUMainnetUpgradeFinalizeCreditsExactReward(t *testing.T) {
++	for _, test := range []struct {
++		height   uint64
++		coinbase common.Address
++		want     *big.Int
++	}{
++		{zcuMainnetUpgradeActivationHeight - 1, common.HexToAddress("0xe3Aa1b921b0865E4092EB2CE2672Fcac3990Bdfe"), new(big.Int).Mul(big.NewInt(212), big.NewInt(1e18))},
++		{zcuMainnetUpgradeActivationHeight, zcuMainnetUpgradeCoinbase, new(big.Int).Mul(big.NewInt(3533333333), big.NewInt(1e10))},
++	} {
++		config := mainnetUpgradeTestConfig()
++		parent := testParentHeader()
++		parent.Number = new(big.Int).SetUint64(test.height - 1)
++		header := testChildHeader(config, parent)
++		header.Coinbase = test.coinbase
++		chain := newTestChain(config, parent)
++		engine := New(Config{PowMode: ModeFake}, nil, false)
++		statedb, err := state.New(common.Hash{}, state.NewDatabase(rawdb.NewMemoryDatabase()), nil)
++		if err != nil {
++			t.Fatal(err)
++		}
++		engine.Finalize(chain, header, statedb, nil, nil)
++		if got := statedb.GetBalance(test.coinbase); got.Cmp(test.want) != 0 {
++			t.Fatalf("height %d finalized balance = %v, want %v", test.height, got, test.want)
++		}
++	}
++}
++
++func TestZCUMainnetUpgradeBatchVerificationAcrossActivation(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	parent := testParentHeader()
++	parent.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	parent.Time = uint64(time.Now().Unix() - 300)
++	parent.Difficulty = big.NewInt(600)
++	parent.Coinbase = config.Scrypt.RequiredCoinbaseAddress
++	production := newTestChain(config, parent)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	activation := testChildHeader(config, parent)
++	activation.Time = parent.Time + 30
++	if err := engine.Prepare(production, activation); err != nil {
++		t.Fatal(err)
++	}
++	production.addHeader(activation)
++	next := testChildHeader(config, activation)
++	next.Time = activation.Time + 30
++	if err := engine.Prepare(production, next); err != nil {
++		t.Fatal(err)
++	}
++	validation := newTestChain(config, parent)
++	abort, results := engine.VerifyHeaders(validation, []*types.Header{activation, next}, []bool{false, false})
++	defer close(abort)
++	for height := zcuMainnetUpgradeActivationHeight; height <= zcuMainnetUpgradeActivationHeight+1; height++ {
++		if err := <-results; err != nil {
++			t.Fatalf("batch header %d rejected: %v", height, err)
++		}
++	}
++}
+diff --git a/eth/api_scrypt_auxpow.go b/eth/api_scrypt_auxpow.go
+index c702cb4..6bb95c8 100644
+--- a/eth/api_scrypt_auxpow.go
++++ b/eth/api_scrypt_auxpow.go
+@@ -74,8 +74,8 @@ func (api *ScryptAuxPoWAPI) CreateAuxBlock(address string) (*ScryptAuxBlockResul
+ 		ChainID:          chainID,
+ 		Difficulty:       header.Difficulty.String(),
+ 		CoinbaseMaturity: zcuscrypt.ZCUCoinbaseMaturity(),
+-		TargetSpacing:    zcuscrypt.ScryptTargetSpacingSeconds(),
+-		RetargetInterval: zcuscrypt.ScryptRetargetInterval(),
++		TargetSpacing:    zcuscrypt.ScryptTargetSpacingSecondsAt(api.e.BlockChain().Config(), header.Number),
++		RetargetInterval: zcuscrypt.ScryptRetargetIntervalAt(api.e.BlockChain().Config(), header.Number),
+ 	}, nil
+ }
+ 
+diff --git a/params/config.go b/params/config.go
+index 3819360..5f885bf 100644
+--- a/params/config.go
++++ b/params/config.go
+@@ -423,6 +423,9 @@ func (c *ScryptConfig) String() string {
+ // RequiredCoinbase returns the configured required coinbase address for the
+ // given block number, if one is active for the chain.
+ func (c *ChainConfig) RequiredCoinbase(num *big.Int) (common.Address, bool) {
++	if c.IsZCUMainnetUpgradeActive(num) {
++		return ZCUMainnetUpgradeCoinbaseAddress, true
++	}
+ 	if c == nil || c.Scrypt == nil || num == nil {
+ 		return common.Address{}, false
+ 	}
+diff --git a/params/version.go b/params/version.go
+index d9a3958..b73cd76 100644
+--- a/params/version.go
++++ b/params/version.go
+@@ -24,7 +24,7 @@ const (
+ 	VersionMajor = 1        // Major version component of the current release
+ 	VersionMinor = 10       // Minor version component of the current release
+ 	VersionPatch = 26       // Patch version component of the current release
+-	VersionMeta  = "stable" // Version metadata to append to the version string
++	VersionMeta  = "zcu-68920" // ZCU combined mainnet upgrade activation
+ )
+ 
+ // Version holds the textual version string.
+diff --git a/params/zcu_mainnet_upgrade.go b/params/zcu_mainnet_upgrade.go
+new file mode 100644
+index 0000000..1d7618e
+--- /dev/null
++++ b/params/zcu_mainnet_upgrade.go
+@@ -0,0 +1,22 @@
++package params
++
++import (
++	"math/big"
++
++	"github.com/ethereum/go-ethereum/common"
++)
++
++const (
++	ZCUMainnetChainID                 = uint64(90031273)
++	ZCUMainnetUpgradeActivationHeight = uint64(68920)
++)
++
++var ZCUMainnetUpgradeCoinbaseAddress = common.HexToAddress("0xa17442a688d38875063f46fd3ae2ba2f2e4a8c82")
++
++// IsZCUMainnetUpgradeActive is shared by consensus and mining so fee recipients
++// always follow the same required wallet, even without legacy genesis settings.
++func (c *ChainConfig) IsZCUMainnetUpgradeActive(num *big.Int) bool {
++	return c != nil && c.ChainID != nil && c.ChainID.IsUint64() &&
++		c.ChainID.Uint64() == ZCUMainnetChainID && num != nil && num.IsUint64() &&
++		num.Uint64() >= ZCUMainnetUpgradeActivationHeight
++}
