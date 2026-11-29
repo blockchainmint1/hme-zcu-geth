@@ -1,0 +1,3248 @@
+diff -ruN base/cmd/utils/flags.go rev/cmd/utils/flags.go
+--- base/cmd/utils/flags.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/cmd/utils/flags.go	2026-11-29 03:18:29.940376232 +0000
+@@ -818,12 +818,12 @@
+ 	}
+ 	ZCURootKeyFlag = &cli.StringFlag{
+ 		Name:     "zcu.rootkey",
+-		Usage:    "PEM-encoded root public key used to verify peer node auth certificates",
++		Usage:    "Deprecated and ignored: ZCU uses open public peering",
+ 		Category: flags.NetworkingCategory,
+ 	}
+ 	ZCUAuthKeyFlag = &cli.StringFlag{
+ 		Name:     "zcu.authkey",
+-		Usage:    "PEM-encoded node auth X.509 certificate sent in the base devp2p handshake",
++		Usage:    "Deprecated and ignored: ZCU uses open public peering",
+ 		Category: flags.NetworkingCategory,
+ 	}
+ 	NATFlag = &cli.StringFlag{
+diff -ruN base/consensus/scrypt/api.go rev/consensus/scrypt/api.go
+--- base/consensus/scrypt/api.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/consensus/scrypt/api.go	1970-01-01 00:00:00.000000000 +0000
+@@ -1,124 +0,0 @@
+-// Copyright 2024 The go-ethereum Authors
+-// This file is part of the go-ethereum library.
+-
+-package scrypt
+-
+-import (
+-	"errors"
+-	"fmt"
+-	"math/big"
+-	"strings"
+-
+-	"github.com/ethereum/go-ethereum/common"
+-	"github.com/ethereum/go-ethereum/consensus"
+-	"github.com/ethereum/go-ethereum/core/types"
+-)
+-
+-var errAuxPoWRPCNotImplemented = errors.New("scrypt: auxpow rpc not implemented")
+-
+-const zcuAuxPowChainID = uint64(21231273)
+-
+-// API exposes Scrypt consensus RPC methods.
+-//
+-// These methods are registered under the "scrypt" namespace, so JSON-RPC calls
+-// are exposed as:
+-//   - scrypt_createAuxBlock
+-//   - scrypt_submitAuxBlock
+-//
+-// Yiimp's default custom AuxPoW code calls createauxblock/submitauxblock
+-// without a namespace. ZCU keeps geth's normal RPC namespace behavior and uses a
+-// ZCU-only Yiimp adapter so DOGE/ISK/TXC behavior remains unchanged.
+-type API struct {
+-	scrypt *Scrypt
+-	chain  consensus.ChainHeaderReader
+-}
+-
+-// AuxBlockResult is the Yiimp-facing createAuxBlock response shape.
+-//
+-// Yiimp consumes result.chainid, result.hash, and result.target or result._target.
+-type AuxBlockResult struct {
+-	Hash    string `json:"hash"`
+-	Target  string `json:"target"`
+-	Target2 string `json:"_target"`
+-	ChainID uint64 `json:"chainid"`
+-}
+-
+-// CreateAuxBlock creates a pending AuxPoW work item for Yiimp.
+-func (api *API) CreateAuxBlock(address string) (*AuxBlockResult, error) {
+-	if strings.TrimSpace(address) == "" {
+-		return nil, errors.New("scrypt: auxpow payout address is empty")
+-	}
+-	if api == nil || api.scrypt == nil || api.chain == nil {
+-		return nil, errors.New("scrypt: auxpow api not initialized")
+-	}
+-
+-	parent := api.chain.CurrentHeader()
+-	if parent == nil {
+-		return nil, errors.New("scrypt: current header unavailable")
+-	}
+-
+-	header := &types.Header{
+-		ParentHash: parent.Hash(),
+-		Number:     new(big.Int).Add(parent.Number, common.Big1),
+-		Time:       parent.Time + scryptTargetSpacingSeconds,
+-		Difficulty: api.scrypt.CalcDifficulty(api.chain, parent.Time+scryptTargetSpacingSeconds, parent),
+-		GasLimit:   parent.GasLimit,
+-		Coinbase:   common.Address{},
+-		Extra:      nil,
+-	}
+-	if want, ok := requiredCoinbase(api.chain.Config(), header.Number); ok {
+-		header.Coinbase = want
+-	}
+-
+-	childHash := common.BytesToHash(api.scrypt.auxPowChildSealHash(header))
+-	target := DifficultyToTargetAt(header.Difficulty, header.Number.Uint64())
+-	targetHex := fmt.Sprintf("%064x", target)
+-
+-	api.scrypt.auxLock.Lock()
+-	api.scrypt.auxWorks[childHash] = types.CopyHeader(header)
+-	api.scrypt.auxLock.Unlock()
+-
+-	return &AuxBlockResult{
+-		Hash:    childHash.Hex()[2:],
+-		Target:  targetHex,
+-		Target2: targetHex,
+-		ChainID: zcuAuxPowChainID,
+-	}, nil
+-}
+-
+-// SubmitAuxBlock verifies a Yiimp AuxPoW submission against pending work.
+-//
+-// Phase 4i-5 intentionally verifies only. It does not import the block yet.
+-// Returning true proves that the Yiimp auxpowHex parses, converts to the
+-// internal ZCUAUX1 format, and verifies against the pending child work.
+-func (api *API) SubmitAuxBlock(hash string, auxpowHex string) (bool, error) {
+-	if api == nil || api.scrypt == nil {
+-		return false, errors.New("scrypt: auxpow api not initialized")
+-	}
+-
+-	hash = strings.TrimPrefix(strings.TrimSpace(hash), "0x")
+-	if len(hash) != 64 {
+-		return false, errors.New("scrypt: invalid auxpow work hash")
+-	}
+-	childHash := common.HexToHash(hash)
+-
+-	api.scrypt.auxLock.Lock()
+-	pending := api.scrypt.auxWorks[childHash]
+-	api.scrypt.auxLock.Unlock()
+-	if pending == nil {
+-		return false, errors.New("scrypt: unknown auxpow work")
+-	}
+-	header := types.CopyHeader(pending)
+-
+-	extra, err := YiimpAuxPoWToZCUExtraForChildHash(auxpowHex, childHash)
+-	if err != nil {
+-		return false, err
+-	}
+-
+-	header.Extra = extra
+-	if err := verifyAuxPoWProof(header.Extra, api.scrypt.auxPowChildSealHash(header), header.Difficulty, header.Number.Uint64()); err != nil {
+-		return false, err
+-	}
+-
+-	return true, nil
+-}
+diff -ruN base/consensus/scrypt/api_test.go rev/consensus/scrypt/api_test.go
+--- base/consensus/scrypt/api_test.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/consensus/scrypt/api_test.go	1970-01-01 00:00:00.000000000 +0000
+@@ -1,194 +0,0 @@
+-package scrypt
+-
+-import (
+-	"encoding/binary"
+-	"encoding/hex"
+-	"errors"
+-	"math/big"
+-	"strings"
+-	"testing"
+-
+-	"github.com/ethereum/go-ethereum/common"
+-	"github.com/ethereum/go-ethereum/core/types"
+-	"github.com/ethereum/go-ethereum/params"
+-)
+-
+-func makeYiimpAuxPoWHexFromInternalPayload(t *testing.T, payload []byte) string {
+-	t.Helper()
+-
+-	proof, err := parseAuxPoW(payload)
+-	if err != nil {
+-		t.Fatalf("parseAuxPoW error = %v", err)
+-	}
+-
+-	parentHash := bitcoinHash256([]byte("synthetic yiimp parent hash"))
+-
+-	var raw []byte
+-	raw = append(raw, proof.CoinbaseTx...)
+-	raw = append(raw, parentHash...)
+-
+-	raw = append(raw, byte(len(proof.CoinbaseBranch)))
+-	for _, h := range proof.CoinbaseBranch {
+-		raw = append(raw, h...)
+-	}
+-
+-	var idx [4]byte
+-	binary.LittleEndian.PutUint32(idx[:], proof.CoinbaseBranchIndex)
+-	raw = append(raw, idx[:]...)
+-
+-	raw = append(raw, byte(len(proof.ChainBranch)))
+-	for _, h := range proof.ChainBranch {
+-		raw = append(raw, h...)
+-	}
+-
+-	binary.LittleEndian.PutUint32(idx[:], proof.ChainBranchIndex)
+-	raw = append(raw, idx[:]...)
+-
+-	raw = append(raw, proof.ParentHeader...)
+-
+-	return hex.EncodeToString(raw)
+-}
+-
+-func makeSubmitAuxBlockTestAPI(t *testing.T) (*API, common.Hash, string) {
+-	t.Helper()
+-
+-	engine := New(Config{}, nil, false)
+-
+-	header := &types.Header{
+-		Number:     big.NewInt(0),
+-		Time:       180,
+-		Difficulty: big.NewInt(1),
+-		GasLimit:   30000000,
+-		Extra:      nil,
+-	}
+-
+-	childHashBytes := engine.auxPowChildSealHash(header)
+-	childHash := common.BytesToHash(childHashBytes)
+-
+-	payload := makeFullTestAuxPoWPayload(t, childHashBytes, header.Difficulty)
+-	auxpowHex := makeYiimpAuxPoWHexFromInternalPayload(t, payload)
+-
+-	engine.auxLock.Lock()
+-	engine.auxWorks[childHash] = types.CopyHeader(header)
+-	engine.auxLock.Unlock()
+-
+-	return &API{scrypt: engine}, childHash, auxpowHex
+-}
+-
+-func TestCreateAuxBlockUsesRequiredCoinbaseWhenConfigured(t *testing.T) {
+-	required := common.HexToAddress("0xe3Aa1b921b0865E4092EB2CE2672Fcac3990Bdfe")
+-	engine := New(Config{}, nil, false)
+-	parent := &types.Header{
+-		Number:     big.NewInt(0),
+-		Time:       180,
+-		Difficulty: big.NewInt(1),
+-		GasLimit:   30000000,
+-	}
+-	chain := newTestChain(&params.ChainConfig{
+-		ChainID: big.NewInt(31273),
+-		Scrypt: &params.ScryptConfig{
+-			RequiredCoinbaseAddress:          required,
+-			RequiredCoinbaseActivationHeight: big.NewInt(1),
+-		},
+-	}, parent)
+-
+-	api := &API{scrypt: engine, chain: chain}
+-	result, err := api.CreateAuxBlock("0x000000000000000000000000000000000000dead")
+-	if err != nil {
+-		t.Fatalf("CreateAuxBlock error = %v", err)
+-	}
+-	childHash := common.HexToHash("0x" + result.Hash)
+-
+-	engine.auxLock.Lock()
+-	header := engine.auxWorks[childHash]
+-	engine.auxLock.Unlock()
+-	if header == nil {
+-		t.Fatalf("pending auxpow header not stored")
+-	}
+-	if header.Coinbase != required {
+-		t.Fatalf("coinbase = %s, want %s", header.Coinbase.Hex(), required.Hex())
+-	}
+-}
+-
+-func TestSubmitAuxBlockRejectsBadWorkHash(t *testing.T) {
+-	api, _, auxpowHex := makeSubmitAuxBlockTestAPI(t)
+-
+-	ok, err := api.SubmitAuxBlock("bad", auxpowHex)
+-	if err == nil {
+-		t.Fatalf("error = nil, want invalid work hash")
+-	}
+-	if ok {
+-		t.Fatalf("ok = true, want false")
+-	}
+-	if !strings.Contains(err.Error(), "invalid auxpow work hash") {
+-		t.Fatalf("error = %v, want invalid auxpow work hash", err)
+-	}
+-}
+-
+-func TestSubmitAuxBlockRejectsUnknownWork(t *testing.T) {
+-	api, _, auxpowHex := makeSubmitAuxBlockTestAPI(t)
+-
+-	unknown := common.HexToHash("0x1111111111111111111111111111111111111111111111111111111111111111")
+-	ok, err := api.SubmitAuxBlock(unknown.Hex()[2:], auxpowHex)
+-	if err == nil {
+-		t.Fatalf("error = nil, want unknown work")
+-	}
+-	if ok {
+-		t.Fatalf("ok = true, want false")
+-	}
+-	if !strings.Contains(err.Error(), "unknown auxpow work") {
+-		t.Fatalf("error = %v, want unknown auxpow work", err)
+-	}
+-}
+-
+-func TestSubmitAuxBlockRejectsBadYiimpAuxPoW(t *testing.T) {
+-	api, childHash, _ := makeSubmitAuxBlockTestAPI(t)
+-
+-	ok, err := api.SubmitAuxBlock(childHash.Hex()[2:], "not-hex")
+-	if !errors.Is(err, errInvalidYiimpAuxPoW) {
+-		t.Fatalf("error = %v, want %v", err, errInvalidYiimpAuxPoW)
+-	}
+-	if ok {
+-		t.Fatalf("ok = true, want false")
+-	}
+-}
+-
+-func TestSubmitAuxBlockVerifiesValidYiimpAuxPoW(t *testing.T) {
+-	api, childHash, auxpowHex := makeSubmitAuxBlockTestAPI(t)
+-
+-	ok, err := api.SubmitAuxBlock(childHash.Hex()[2:], auxpowHex)
+-	if err != nil {
+-		t.Fatalf("SubmitAuxBlock error = %v, want nil", err)
+-	}
+-	if !ok {
+-		t.Fatalf("ok = false, want true")
+-	}
+-}
+-
+-func TestSubmitAuxBlockPrefersExplicitZCUCommitmentWhenYiimpPayloadIsAmbiguous(t *testing.T) {
+-	engine := New(Config{}, nil, false)
+-
+-	header := &types.Header{
+-		Number:     big.NewInt(0),
+-		Time:       180,
+-		Difficulty: big.NewInt(1),
+-		GasLimit:   30000000,
+-		Extra:      nil,
+-	}
+-
+-	childHash := common.BytesToHash(engine.auxPowChildSealHash(header))
+-	auxpowHex := makeAmbiguousYiimpAuxPoWHexWithExplicitCommitment(t, childHash)
+-
+-	engine.auxLock.Lock()
+-	engine.auxWorks[childHash] = types.CopyHeader(header)
+-	engine.auxLock.Unlock()
+-
+-	api := &API{scrypt: engine}
+-	ok, err := api.SubmitAuxBlock(childHash.Hex()[2:], auxpowHex)
+-	if err != nil {
+-		t.Fatalf("SubmitAuxBlock error = %v, want nil", err)
+-	}
+-	if !ok {
+-		t.Fatalf("ok = false, want true")
+-	}
+-}
+diff -ruN base/consensus/scrypt/auxpow.go rev/consensus/scrypt/auxpow.go
+--- base/consensus/scrypt/auxpow.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/consensus/scrypt/auxpow.go	2026-11-29 03:18:02.301375243 +0000
+@@ -329,12 +329,17 @@
+ 	return commitment, nil
+ }
+ 
+-// verifyAuxPoWChildCommitment verifies that the parent coinbase transaction
+-// contains the ZCU child commitment.
+-//
+-// Phase 4f only verifies commitment presence. Final Yiimp-compatible commitment
+-// placement rules may be tightened after Yiimp source inspection.
++// verifyAuxPoWChildCommitment retains the historical presence-only rule for
++// blocks before the explicitly configured combined upgrade.
+ func verifyAuxPoWChildCommitment(proof *AuxPoWProof, childHash []byte) error {
++	return verifyAuxPoWChildCommitmentWithPolicy(proof, childHash, false)
++}
++
++// verifyAuxPoWChildCommitmentWithPolicy binds parent work to exactly one child
++// after activation. The sole magic marker must be immediately followed by the
++// expected child hash. Historical blocks retain the old substring rule so a
++// sync from genesis does not retroactively reject accepted pool payloads.
++func verifyAuxPoWChildCommitmentWithPolicy(proof *AuxPoWProof, childHash []byte, enforceSingleCommitment bool) error {
+ 	if proof == nil {
+ 		return errNoAuxPoW
+ 	}
+@@ -346,18 +351,32 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if !bytes.Contains(proof.CoinbaseTx, commitment) {
+-		return errors.New("scrypt: auxpow child commitment missing")
++	if !enforceSingleCommitment {
++		if !bytes.Contains(proof.CoinbaseTx, commitment) {
++			return errors.New("scrypt: auxpow child commitment missing")
++		}
++		return nil
++	}
++	if count := bytes.Count(proof.CoinbaseTx, auxPowCommitmentMagic); count != 1 {
++		return fmt.Errorf("scrypt: auxpow commitment count %d, want exactly one", count)
++	}
++	position := bytes.Index(proof.CoinbaseTx, auxPowCommitmentMagic)
++	if position < 0 || !bytes.HasPrefix(proof.CoinbaseTx[position:], commitment) {
++		return errors.New("scrypt: auxpow child commitment missing at sole commitment position")
+ 	}
+ 	return nil
+ }
+ 
+-// verifyAuxPoWProof verifies the full currently-defined ZCU AuxPoW proof.
+-//
+-// Phase 4g composes the isolated helpers added in Phase 4b-4f. It still does
+-// not connect AuxPoW to consensus acceptance; verifySeal integration comes only
+-// after this function is independently tested.
++// verifyAuxPoWProof retains historical verification for unscheduled chains and
++// pre-activation blocks. New callers should select the policy explicitly.
+ func verifyAuxPoWProof(extra []byte, childHash []byte, zcuDifficulty *big.Int, blockNumber uint64) error {
++	return verifyAuxPoWProofWithPolicy(extra, childHash, zcuDifficulty, blockNumber, false)
++}
++
++func verifyAuxPoWProofWithPolicy(extra []byte, childHash []byte, zcuDifficulty *big.Int, blockNumber uint64, enforceSingleCommitment bool) error {
++	if enforceSingleCommitment && uint64(len(extra)) > upgradedAuxPoWExtraDataSize {
++		return errOversizedAuxPoW
++	}
+ 	proof, err := parseAuxPoW(extra)
+ 	if err != nil {
+ 		return err
+@@ -368,7 +387,7 @@
+ 	if err := verifyAuxPoWCoinbaseMerkleBranch(proof); err != nil {
+ 		return err
+ 	}
+-	if err := verifyAuxPoWChildCommitment(proof, childHash); err != nil {
++	if err := verifyAuxPoWChildCommitmentWithPolicy(proof, childHash, enforceSingleCommitment); err != nil {
+ 		return err
+ 	}
+ 	return nil
+@@ -390,13 +409,18 @@
+ // child header. The child commitment hash is computed from the header with
+ // Extra cleared, matching the consensus verifySeal path.
+ func (s *Scrypt) VerifyAuxPoWExtra(header *types.Header, extra []byte) error {
++	return s.VerifyAuxPoWExtraWithPolicy(header, extra, false)
++}
++
++// VerifyAuxPoWExtraWithPolicy applies the selected historical or upgraded proof rules.
++func (s *Scrypt) VerifyAuxPoWExtraWithPolicy(header *types.Header, extra []byte, enforceSingleCommitment bool) error {
+ 	if s == nil {
+ 		return errors.New("scrypt: nil engine")
+ 	}
+ 	if header == nil {
+ 		return errors.New("scrypt: nil auxpow header")
+ 	}
+-	return verifyAuxPoWProof(extra, s.auxPowChildSealHash(header), header.Difficulty, header.Number.Uint64())
++	return verifyAuxPoWProofWithPolicy(extra, s.auxPowChildSealHash(header), header.Difficulty, header.Number.Uint64(), enforceSingleCommitment)
+ }
+ 
+ // YiimpAuxPoWToZCUExtra converts Yiimp/DOGE-style auxpowHex into ZCUAUX1
+@@ -410,11 +434,17 @@
+ // consensus engine. This is useful for RPC layers where the engine may be
+ // wrapped by another consensus.Engine implementation.
+ func VerifyAuxPoWExtraForHeader(header *types.Header, extra []byte) error {
++	return VerifyAuxPoWExtraForHeaderWithPolicy(header, extra, false)
++}
++
++// VerifyAuxPoWExtraForHeaderWithPolicy lets RPC verification use the same
++// activation-gated rules as consensus without requiring a concrete engine.
++func VerifyAuxPoWExtraForHeaderWithPolicy(header *types.Header, extra []byte, enforceSingleCommitment bool) error {
+ 	if header == nil {
+ 		return errors.New("scrypt: nil auxpow header")
+ 	}
+ 	var s Scrypt
+-	return verifyAuxPoWProof(extra, s.auxPowChildSealHash(header), header.Difficulty, header.Number.Uint64())
++	return verifyAuxPoWProofWithPolicy(extra, s.auxPowChildSealHash(header), header.Difficulty, header.Number.Uint64(), enforceSingleCommitment)
+ }
+ 
+ // AuxPoWChildHashForHeader returns the child hash that AuxPoW parent coinbase
+diff -ruN base/consensus/scrypt/consensus.go rev/consensus/scrypt/consensus.go
+--- base/consensus/scrypt/consensus.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/consensus/scrypt/consensus.go	2026-11-29 03:23:00.467385907 +0000
+@@ -46,11 +46,12 @@
+ const (
+ 	allowedFutureBlockTimeSeconds = int64(15)
+ 
+-	// maxAuxPoWExtraDataSize is the ZCU Scrypt-specific header extraData limit.
+-	// Ethereum's default MaximumExtraDataSize is 32 bytes, which is too small for
+-	// Phase 4 AuxPoW proofs. core/types.Header.SanityCheck allows up to 100 KiB,
+-	// so 64 KiB leaves headroom while allowing realistic AuxPoW payloads.
+-	maxAuxPoWExtraDataSize = uint64(64 * 1024)
++	// Historical blocks retain the original 64 KiB parser limit. The combined
++	// upgrade reduces new AuxPoW proofs to 8 KiB and rejects non-AuxPoW payloads
++	// above Ethereum's normal 32-byte limit. These rules activate only through
++	// ZCUUpgradeBlock so historical sync remains valid.
++	maxAuxPoWExtraDataSize      = uint64(64 * 1024)
++	upgradedAuxPoWExtraDataSize = uint64(8 * 1024)
+ 
+ 	// Iskander-style difficulty parameters ported from the uploaded Iskander
+ 	// Litecoin fork: nPowTargetSpacing = 3 minutes, nPowTargetTimespan = 120
+@@ -77,16 +78,6 @@
+ 	return zcuCoinbaseMaturity
+ }
+ 
+-// ScryptTargetSpacingSeconds returns the configured ZCU target block spacing.
+-func ScryptTargetSpacingSeconds() uint64 {
+-	return scryptTargetSpacingSeconds
+-}
+-
+-// ScryptRetargetInterval returns the configured ZCU difficulty retarget interval.
+-func ScryptRetargetInterval() uint64 {
+-	return scryptDifficultyAdjustmentInterval
+-}
+-
+ var scryptPowLimitTarget = func() *big.Int {
+ 	limit, ok := new(big.Int).SetString("00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", 16)
+ 	if !ok {
+@@ -146,6 +137,9 @@
+ }
+ 
+ func requiredCoinbase(config *params.ChainConfig, number *big.Int) (common.Address, bool) {
++	if isZCUMainnetUpgradeActive(config, number) {
++		return config.ZCUUpgradeCoinbase, true
++	}
+ 	if config == nil {
+ 		return common.Address{}, false
+ 	}
+@@ -218,8 +212,16 @@
+ 	if want, ok := requiredCoinbase(chain.Config(), header.Number); ok && header.Coinbase != want {
+ 		return fmt.Errorf("wrong coinbase: have %s want %s", header.Coinbase.Hex(), want.Hex())
+ 	}
+-	if uint64(len(header.Extra)) > maxAuxPoWExtraDataSize {
+-		return fmt.Errorf("extra-data too long: %d > %d", len(header.Extra), maxAuxPoWExtraDataSize)
++	upgraded := isZCUMainnetUpgradeActive(chain.Config(), header.Number)
++	extraLimit := maxAuxPoWExtraDataSize
++	if upgraded {
++		extraLimit = upgradedAuxPoWExtraDataSize
++	}
++	if uint64(len(header.Extra)) > extraLimit {
++		return fmt.Errorf("extra-data too long: %d > %d", len(header.Extra), extraLimit)
++	}
++	if upgraded && uint64(len(header.Extra)) > params.MaximumExtraDataSize && !hasAuxPoWPayload(header.Extra) {
++		return fmt.Errorf("non-auxpow extra-data too long after upgrade: %d > %d", len(header.Extra), params.MaximumExtraDataSize)
+ 	}
+ 	if !uncle {
+ 		if header.Time > uint64(unixNow+allowedFutureBlockTimeSeconds) {
+@@ -253,7 +255,7 @@
+ 		return consensus.ErrInvalidNumber
+ 	}
+ 	if seal {
+-		if err := s.verifySeal(header); err != nil {
++		if err := s.verifySealWithPolicy(header, upgraded); err != nil {
+ 			return err
+ 		}
+ 	}
+@@ -282,6 +284,10 @@
+ // Modeled on consensus/ethash/consensus.go:580-584 (the target check at the
+ // end of ethash.verifySeal).
+ func (s *Scrypt) verifySeal(header *types.Header) error {
++	return s.verifySealWithPolicy(header, false)
++}
++
++func (s *Scrypt) verifySealWithPolicy(header *types.Header, enforceSingleCommitment bool) error {
+ 	if s.config.PowMode == ModeFake || s.config.PowMode == ModeFullFake {
+ 		if s.fakeFail == header.Number.Uint64() {
+ 			return errInvalidPoW
+@@ -293,7 +299,7 @@
+ 	}
+ 
+ 	if hasAuxPoWPayload(header.Extra) {
+-		return verifyAuxPoWProof(header.Extra, s.auxPowChildSealHash(header), header.Difficulty, header.Number.Uint64())
++		return verifyAuxPoWProofWithPolicy(header.Extra, s.auxPowChildSealHash(header), header.Difficulty, header.Number.Uint64(), enforceSingleCommitment)
+ 	}
+ 
+ 	hash := s.SealHash(header).Bytes()
+@@ -328,7 +334,7 @@
+ // Finalize accumulates the block reward and commits the final state root.
+ // Zero Chill Units does not pay uncle rewards and does not allow uncle headers.
+ func (s *Scrypt) Finalize(chain consensus.ChainHeaderReader, header *types.Header, state *state.StateDB, txs []*types.Transaction, uncles []*types.Header) {
+-	accumulateRewards(state, header)
++	accumulateRewards(chain.Config(), state, header)
+ 	header.Root = state.IntermediateRoot(chain.Config().IsEIP158(header.Number))
+ }
+ 
+@@ -387,6 +393,10 @@
+ 		return new(big.Int).Set(PlaceholderDifficulty)
+ 	}
+ 
++	if isZCUMainnetUpgradeActive(chain.Config(), new(big.Int).SetUint64(nextNumber)) {
++		return calculateNextZCUMainnetLWMA(chain, parent, nextNumber)
++	}
++
+ 	if nextNumber == 0 || nextNumber%scryptDifficultyAdjustmentInterval != 0 {
+ 		return new(big.Int).Set(parent.Difficulty)
+ 	}
+@@ -545,6 +555,6 @@
+ 
+ // accumulateRewards credits the coinbase of the given block with the static
+ // block reward. No uncle rewards: Zero Chill Units disallows uncles in Phase 3.
+-func accumulateRewards(state *state.StateDB, header *types.Header) {
+-	state.AddBalance(header.Coinbase, new(big.Int).Set(BlockReward))
++func accumulateRewards(config *params.ChainConfig, state *state.StateDB, header *types.Header) {
++	state.AddBalance(header.Coinbase, blockRewardAt(config, header.Number))
+ }
+diff -ruN base/consensus/scrypt/scrypt.go rev/consensus/scrypt/scrypt.go
+--- base/consensus/scrypt/scrypt.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/consensus/scrypt/scrypt.go	2026-11-29 03:23:06.103386108 +0000
+@@ -31,9 +31,7 @@
+ 	"sync"
+ 	"time"
+ 
+-	"github.com/ethereum/go-ethereum/common"
+ 	"github.com/ethereum/go-ethereum/consensus"
+-	"github.com/ethereum/go-ethereum/core/types"
+ 	"github.com/ethereum/go-ethereum/log"
+ 	"github.com/ethereum/go-ethereum/metrics"
+ 	"github.com/ethereum/go-ethereum/rpc"
+@@ -102,10 +100,6 @@
+ 	update   chan struct{} // Notification channel to update mining parameters
+ 	hashrate metrics.Meter // Meter tracking the average hashrate
+ 
+-	// AuxPoW pending work cache for Yiimp-compatible createAuxBlock/submitAuxBlock.
+-	auxWorks map[common.Hash]*types.Header
+-	auxLock  sync.Mutex
+-
+ 	// Test hooks (kept for parity with ethash, used by ModeFake* paths)
+ 	fakeFail  uint64        // Block number which fails PoW check even in fake mode (0 means no failure)
+ 	fakeDelay time.Duration // Time delay to sleep for before returning from verify
+@@ -127,7 +121,6 @@
+ 		config:   config,
+ 		update:   make(chan struct{}),
+ 		hashrate: metrics.NewMeterForced(),
+-		auxWorks: make(map[common.Hash]*types.Header),
+ 	}
+ }
+ 
+diff -ruN base/consensus/scrypt/zcu_mainnet_upgrade.go rev/consensus/scrypt/zcu_mainnet_upgrade.go
+--- base/consensus/scrypt/zcu_mainnet_upgrade.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/consensus/scrypt/zcu_mainnet_upgrade.go	2026-11-29 03:23:07.178386147 +0000
+@@ -0,0 +1,152 @@
++package scrypt
++
++import (
++	"math/big"
++
++	"github.com/ethereum/go-ethereum/consensus"
++	"github.com/ethereum/go-ethereum/core/types"
++	"github.com/ethereum/go-ethereum/params"
++)
++
++const (
++	zcuMainnetChainID = params.ZCUMainnetChainID
++
++	zcuMainnetUpgradeLWMAWindow = uint64(60)
++)
++
++func isZCUMainnetUpgradeActive(config *params.ChainConfig, number *big.Int) bool {
++	return config.IsZCUMainnetUpgradeActive(number)
++}
++
++// ScryptTargetSpacingSecondsAt returns the target spacing for a block. The
++// no-argument ScryptTargetSpacingSeconds function retains the legacy value for
++// compatibility; mining RPCs must use this height-aware form.
++func ScryptTargetSpacingSecondsAt(config *params.ChainConfig, number *big.Int) uint64 {
++	if isZCUMainnetUpgradeActive(config, number) {
++		return *config.ZCUUpgradeTargetSpacing
++	}
++	return scryptTargetSpacingSeconds
++}
++
++// ScryptRetargetIntervalAt reports one block once LWMA activates, or the
++// legacy 40-block interval before activation.
++func ScryptRetargetIntervalAt(config *params.ChainConfig, number *big.Int) uint64 {
++	if isZCUMainnetUpgradeActive(config, number) {
++		return 1
++	}
++	return scryptDifficultyAdjustmentInterval
++}
++
++func blockRewardAt(config *params.ChainConfig, number *big.Int) *big.Int {
++	if isZCUMainnetUpgradeActive(config, number) {
++		return new(big.Int).Set(config.ZCUUpgradeReward)
++	}
++	return new(big.Int).Set(BlockReward)
++}
++
++// calculateNextZCUMainnetLWMA activates 30-second LWMA-1 difficulty without
++// mixing 180-second historical intervals into the new averaging window.
++// At activation, difficulty is divided by six to approximate the same hashrate
++// at the sixfold-faster target. Every later calculation uses 60 samples. Missing
++// startup samples are virtual 30-second solves at the activation difficulty;
++// real post-activation samples replace them oldest first. Legacy solve times
++// and difficulty never enter the virtual window.
++func calculateNextZCUMainnetLWMA(chain consensus.ChainHeaderReader, parent *types.Header, nextNumber uint64) *big.Int {
++	if parent == nil || parent.Number == nil || parent.Difficulty == nil || parent.Difficulty.Sign() <= 0 {
++		return new(big.Int).Set(PlaceholderDifficulty)
++	}
++	config := chain.Config()
++	if config == nil || !config.IsZCUMainnetUpgradeActive(new(big.Int).SetUint64(nextNumber)) {
++		return new(big.Int).Set(parent.Difficulty)
++	}
++	activation := config.ZCUUpgradeBlock.Uint64()
++	if nextNumber == activation {
++		divisor := scryptTargetSpacingSeconds / *config.ZCUUpgradeTargetSpacing
++		if divisor == 0 {
++			divisor = 1
++		}
++		difficulty := new(big.Int).Div(new(big.Int).Set(parent.Difficulty), new(big.Int).SetUint64(divisor))
++		if difficulty.Sign() <= 0 {
++			return new(big.Int).Set(PlaceholderDifficulty)
++		}
++		return difficulty
++	}
++	if nextNumber <= activation || !parent.Number.IsUint64() || parent.Number.Uint64() != nextNumber-1 {
++		return new(big.Int).Set(parent.Difficulty)
++	}
++
++	// Collect newest-to-oldest, stopping at activation so old 180-second
++	// intervals can never leak into the new 30-second LWMA.
++	headers := make([]*types.Header, 0, zcuMainnetUpgradeLWMAWindow)
++	for header := parent; header != nil && header.Number != nil && header.Number.IsUint64() && header.Number.Uint64() >= activation && uint64(len(headers)) < zcuMainnetUpgradeLWMAWindow; {
++		headers = append(headers, header)
++		if header.Number.Uint64() == activation {
++			break
++		}
++		header = chain.GetHeader(header.ParentHash, header.Number.Uint64()-1)
++	}
++	expected := nextNumber - activation
++	if expected > zcuMainnetUpgradeLWMAWindow {
++		expected = zcuMainnetUpgradeLWMAWindow
++	}
++	if uint64(len(headers)) != expected {
++		// CalcDifficulty cannot return an error. Zero can never be a valid seal,
++		// so missing history fails closed instead of silently matching a node
++		// with incomplete headers.
++		return new(big.Int)
++	}
++	for left, right := 0, len(headers)-1; left < right; left, right = left+1, right-1 {
++		headers[left], headers[right] = headers[right], headers[left]
++	}
++	first := headers[0]
++	beforeFirst := chain.GetHeader(first.ParentHash, first.Number.Uint64()-1)
++	if beforeFirst == nil {
++		return new(big.Int)
++	}
++
++	realSamples := uint64(len(headers))
++	n := zcuMainnetUpgradeLWMAWindow
++	padding := n - realSamples
++	targetSpacing := *config.ZCUUpgradeTargetSpacing
++	k := n * (n + 1) * targetSpacing / 2
++	sumTarget := new(big.Int)
++	weightedTime := uint64(0)
++	if padding > 0 {
++		if first.Difficulty == nil || first.Difficulty.Sign() <= 0 {
++			return new(big.Int)
++		}
++		anchorTarget := difficultyToTargetAt(first.Difficulty, first.Number.Uint64())
++		sumTarget.Mul(anchorTarget, new(big.Int).SetUint64(padding))
++		weightedTime = targetSpacing * padding * (padding + 1) / 2
++	}
++	previousTimestamp := beforeFirst.Time
++	for i, header := range headers {
++		if header.Difficulty == nil || header.Difficulty.Sign() <= 0 {
++			return new(big.Int)
++		}
++		thisTimestamp := header.Time
++		if thisTimestamp <= previousTimestamp {
++			thisTimestamp = previousTimestamp + 1
++		}
++		solveTime := thisTimestamp - previousTimestamp
++		if solveTime > 6*targetSpacing {
++			solveTime = 6 * targetSpacing
++		}
++		weightedTime += solveTime * (padding + uint64(i+1))
++		sumTarget.Add(sumTarget, difficultyToTargetAt(header.Difficulty, header.Number.Uint64()))
++		previousTimestamp = thisTimestamp
++	}
++
++	// nextTarget = average(target) * weightedTime / k. Delay division until
++	// after multiplication to avoid the precision loss of dividing each target.
++	nextTarget := new(big.Int).Mul(sumTarget, new(big.Int).SetUint64(weightedTime))
++	denominator := new(big.Int).SetUint64(k * n)
++	nextTarget.Div(nextTarget, denominator)
++	if nextTarget.Sign() <= 0 {
++		nextTarget = big.NewInt(1)
++	}
++	if nextTarget.Cmp(scryptPowLimitTarget) > 0 {
++		nextTarget = new(big.Int).Set(scryptPowLimitTarget)
++	}
++	return targetToDifficultyAt(nextTarget, nextNumber)
++}
+diff -ruN base/consensus/scrypt/zcu_mainnet_upgrade_test.go rev/consensus/scrypt/zcu_mainnet_upgrade_test.go
+--- base/consensus/scrypt/zcu_mainnet_upgrade_test.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/consensus/scrypt/zcu_mainnet_upgrade_test.go	2026-11-29 03:22:34.345384973 +0000
+@@ -0,0 +1,346 @@
++package scrypt
++
++import (
++	"math/big"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/ethereum/go-ethereum/common"
++	"github.com/ethereum/go-ethereum/core/rawdb"
++	"github.com/ethereum/go-ethereum/core/state"
++	"github.com/ethereum/go-ethereum/core/types"
++	"github.com/ethereum/go-ethereum/params"
++)
++
++const zcuMainnetUpgradeActivationHeight = uint64(68920) // historical unit fixture only; never a production schedule
++
++func mainnetUpgradeTestConfig() *params.ChainConfig {
++	config := testConfig()
++	config.ChainID = new(big.Int).SetUint64(zcuMainnetChainID)
++	config.Scrypt.RequiredCoinbaseAddress = common.HexToAddress("0xe3Aa1b921b0865E4092EB2CE2672Fcac3990Bdfe")
++	config.Scrypt.RequiredCoinbaseActivationHeight = big.NewInt(1)
++	config.ZCUUpgradeBlock = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight)
++	config.ZCUUpgradeCoinbase = params.ZCUMainnetUpgradeCoinbaseAddress
++	config.ZCUUpgradeReward = new(big.Int).Set(params.ZCUMainnetUpgradeReward)
++	config.ZCUUpgradeTargetSpacing = new(uint64)
++	*config.ZCUUpgradeTargetSpacing = params.ZCUMainnetUpgradeTargetSpacing
++	return config
++}
++
++func TestZCUMainnetUpgradeCoinbaseBoundary(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacy := config.Scrypt.RequiredCoinbaseAddress
++	for _, test := range []struct {
++		height uint64
++		want   common.Address
++	}{
++		{zcuMainnetUpgradeActivationHeight - 1, legacy},
++		{zcuMainnetUpgradeActivationHeight, config.ZCUUpgradeCoinbase},
++		{zcuMainnetUpgradeActivationHeight + 1, config.ZCUUpgradeCoinbase},
++	} {
++		got, ok := requiredCoinbase(config, new(big.Int).SetUint64(test.height))
++		if !ok || got != test.want {
++			t.Fatalf("height %d coinbase = %s, %v; want %s, true", test.height, got.Hex(), ok, test.want.Hex())
++		}
++	}
++}
++
++func TestZCUMainnetUpgradeRejectsOldCoinbase(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	parent := testParentHeader()
++	parent.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	parent.Difficulty = big.NewInt(600)
++	header := testChildHeader(config, parent)
++	header.Coinbase = config.Scrypt.RequiredCoinbaseAddress
++	chain := newTestChain(config, parent)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	err := engine.verifyHeader(chain, header, parent, false, false, time.Now().Unix())
++	if err == nil || !strings.Contains(err.Error(), "wrong coinbase") {
++		t.Fatalf("error = %v, want old coinbase rejection", err)
++	}
++}
++
++func TestZCUMainnetUpgradeRewardBoundary(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacyWant := new(big.Int).Mul(big.NewInt(212), big.NewInt(1e18))
++	upgradeWant := new(big.Int).Mul(big.NewInt(3533333333), big.NewInt(1e10))
++	if got := blockRewardAt(config, new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight-1)); got.Cmp(legacyWant) != 0 {
++		t.Fatalf("legacy reward = %s, want %s", got, legacyWant)
++	}
++	if got := blockRewardAt(config, new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight)); got.Cmp(upgradeWant) != 0 {
++		t.Fatalf("upgrade reward = %s, want %s (35.33333333 ZCU)", got, upgradeWant)
++	}
++	legacyDaily := new(big.Int).Mul(legacyWant, big.NewInt(480))
++	upgradeDaily := new(big.Int).Mul(upgradeWant, big.NewInt(2880))
++	if upgradeDaily.Cmp(legacyDaily) >= 0 {
++		t.Fatalf("upgrade daily issuance %s must be slightly below legacy %s", upgradeDaily, legacyDaily)
++	}
++	wantReduction := big.NewInt(9600000000000) // 0.0000096 ZCU in wei
++	if got := new(big.Int).Sub(legacyDaily, upgradeDaily); got.Cmp(wantReduction) != 0 {
++		t.Fatalf("daily issuance reduction = %s wei, want %s", got, wantReduction)
++	}
++}
++
++func TestZCUMainnetUpgradeCadenceBoundary(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	before := new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	at := new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight)
++	if got := ScryptTargetSpacingSecondsAt(config, before); got != 180 {
++		t.Fatalf("legacy target = %d, want 180", got)
++	}
++	if got := ScryptTargetSpacingSecondsAt(config, at); got != 30 {
++		t.Fatalf("upgrade target = %d, want 30", got)
++	}
++	if got := ScryptRetargetIntervalAt(config, before); got != 40 {
++		t.Fatalf("legacy retarget interval = %d, want 40", got)
++	}
++	if got := ScryptRetargetIntervalAt(config, at); got != 1 {
++		t.Fatalf("LWMA retarget interval = %d, want 1", got)
++	}
++}
++
++func TestZCUMainnetUpgradeActivationDividesDifficultyBySix(t *testing.T) {
++	for _, test := range []struct{ parent, want int64 }{{600, 100}, {601, 100}, {5, 1}} {
++		config := mainnetUpgradeTestConfig()
++		parent := testParentHeader()
++		parent.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++		parent.Difficulty = big.NewInt(test.parent)
++		chain := newTestChain(config, parent)
++		engine := New(Config{PowMode: ModeFake}, nil, false)
++		if got := engine.CalcDifficulty(chain, parent.Time+30, parent); got.Cmp(big.NewInt(test.want)) != 0 {
++			t.Fatalf("parent difficulty %d: activation difficulty = %v, want %d", test.parent, got, test.want)
++		}
++	}
++}
++
++func TestZCUMainnetUpgradeLWMAExcludesLegacyHistory(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacy := testParentHeader()
++	legacy.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	legacy.Time = 1000000
++	legacy.Difficulty = big.NewInt(999999)
++	activation := testChildHeader(config, legacy)
++	activation.Time = legacy.Time + 30
++	activation.Difficulty = big.NewInt(100)
++	chain := newTestChain(config, legacy, activation)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	if got := engine.CalcDifficulty(chain, activation.Time+30, activation); got.Cmp(big.NewInt(100)) != 0 {
++		t.Fatalf("first post-activation difficulty = %v, want 100; legacy history leaked into LWMA", got)
++	}
++}
++
++func TestZCUMainnetUpgradeLWMAUniformAndFastBlocks(t *testing.T) {
++	for _, test := range []struct {
++		name      string
++		solveTime uint64
++		want      *big.Int
++	}{
++		{"one-second startup is padded", 1, big.NewInt(104)},
++		{"15-second startup is padded", 15, big.NewInt(102)},
++		{"30-second blocks retain difficulty", 30, big.NewInt(100)},
++		{"180-second lag is padded", 180, big.NewInt(86)},
++		{"1000-second interval uses same cap and padding", 1000, big.NewInt(86)},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			config := mainnetUpgradeTestConfig()
++			legacy := testParentHeader()
++			legacy.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++			legacy.Time = 1000000
++			legacy.Difficulty = big.NewInt(999999)
++			activation := testChildHeader(config, legacy)
++			activation.Time = legacy.Time + test.solveTime
++			activation.Difficulty = big.NewInt(100)
++			chain := newTestChain(config, legacy, activation)
++			engine := New(Config{PowMode: ModeFake}, nil, false)
++			if got := engine.CalcDifficulty(chain, activation.Time+test.solveTime, activation); got.Cmp(test.want) != 0 {
++				t.Fatalf("difficulty = %v, want %v", got, test.want)
++			}
++		})
++	}
++}
++
++func TestZCUMainnetUpgradeLWMAFullWindow(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacy := testParentHeader()
++	legacy.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	legacy.Time = 1000000
++	legacy.Difficulty = big.NewInt(600)
++	headers := []*types.Header{legacy}
++	parent := legacy
++	for i := uint64(0); i < zcuMainnetUpgradeLWMAWindow; i++ {
++		header := testChildHeader(config, parent)
++		header.Time = parent.Time + 30
++		header.Difficulty = big.NewInt(100)
++		headers = append(headers, header)
++		parent = header
++	}
++	chain := newTestChain(config, headers...)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	if got := engine.CalcDifficulty(chain, parent.Time+30, parent); got.Cmp(big.NewInt(100)) != 0 {
++		t.Fatalf("full-window difficulty = %v, want 100", got)
++	}
++}
++
++func TestZCUMainnetUpgradeCoinbaseDoesNotDependOnLegacyConfig(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	config.Scrypt = &params.ScryptConfig{}
++	at := new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight)
++	got, ok := config.RequiredCoinbase(at)
++	if !ok || got != config.ZCUUpgradeCoinbase {
++		t.Fatalf("worker-visible coinbase = %s, %v; want %s, true", got.Hex(), ok, config.ZCUUpgradeCoinbase.Hex())
++	}
++}
++
++func TestZCUMainnetUpgradeOtherChainIDUnchanged(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	config.ChainID = big.NewInt(90031274)
++	config.ZCUUpgradeBlock = nil
++	at := new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight)
++	if got := ScryptTargetSpacingSecondsAt(config, at); got != 180 {
++		t.Fatalf("other chain target = %d, want 180", got)
++	}
++	if got := blockRewardAt(config, at); got.Cmp(BlockReward) != 0 {
++		t.Fatalf("other chain reward = %v, want %v", got, BlockReward)
++	}
++	got, ok := requiredCoinbase(config, at)
++	if !ok || got != config.Scrypt.RequiredCoinbaseAddress {
++		t.Fatalf("other chain coinbase = %s, %v; want legacy configured wallet", got.Hex(), ok)
++	}
++}
++
++func TestZCUMainnetUpgradeLWMAMixedExactVector(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacy := testParentHeader()
++	legacy.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	legacy.Time = 1000000
++	legacy.Difficulty = big.NewInt(600)
++	headers := []*types.Header{legacy}
++	parent := legacy
++	for _, step := range []struct {
++		solveTime  uint64
++		difficulty int64
++	}{{30, 100}, {45, 200}, {60, 400}} {
++		header := testChildHeader(config, parent)
++		header.Time = parent.Time + step.solveTime
++		header.Difficulty = big.NewInt(step.difficulty)
++		headers = append(headers, header)
++		parent = header
++	}
++	chain := newTestChain(config, headers...)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	// Independently calculated using 57 virtual samples at difficulty 100
++	// followed by the real 30/45/60-second samples at difficulty 100/200/400.
++	if got := engine.CalcDifficulty(chain, parent.Time+30, parent); got.Cmp(big.NewInt(98)) != 0 {
++		t.Fatalf("mixed three-sample LWMA difficulty = %v, want padded exact vector 98", got)
++	}
++}
++
++func TestZCUMainnetUpgradeLWMAFirstWindowEviction(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacy := testParentHeader()
++	legacy.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	legacy.Time = 1000000
++	legacy.Difficulty = big.NewInt(600)
++	headers := []*types.Header{legacy}
++	parent := legacy
++	for i := uint64(0); i <= zcuMainnetUpgradeLWMAWindow; i++ {
++		header := testChildHeader(config, parent)
++		header.Time = parent.Time + 30
++		header.Difficulty = big.NewInt(100)
++		if i == 0 {
++			header.Time = parent.Time + 180
++			header.Difficulty = big.NewInt(999999)
++		}
++		headers = append(headers, header)
++		parent = header
++	}
++	chain := newTestChain(config, headers...)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	firstFullParent := headers[zcuMainnetUpgradeLWMAWindow]
++	if firstFullParent.Number.Uint64() != 68979 {
++		t.Fatalf("first full-window parent = %d, want 68979", firstFullParent.Number.Uint64())
++	}
++	firstFull := engine.CalcDifficulty(chain, firstFullParent.Time+30, firstFullParent)
++	if firstFull.Cmp(big.NewInt(100)) == 0 {
++		t.Fatal("activation outlier unexpectedly had no effect at block 68980")
++	}
++	if parent.Number.Uint64() != 68980 {
++		t.Fatalf("eviction parent = %d, want 68980", parent.Number.Uint64())
++	}
++	if got := engine.CalcDifficulty(chain, parent.Time+30, parent); got.Cmp(big.NewInt(100)) != 0 {
++		t.Fatalf("block 68981 difficulty = %v, want 100 after activation sample eviction", got)
++	}
++}
++
++func TestZCUMainnetUpgradeLWMAOneSecondAndPowLimit(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	legacy := testParentHeader()
++	legacy.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	legacy.Time = 1000000
++	activation := testChildHeader(config, legacy)
++	activation.Time = legacy.Time + 1000
++	activation.Difficulty = big.NewInt(1)
++	chain := newTestChain(config, legacy, activation)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	if got := engine.CalcDifficulty(chain, activation.Time+30, activation); got.Cmp(big.NewInt(1)) != 0 {
++		t.Fatalf("pow-limit clamp difficulty = %v, want 1", got)
++	}
++}
++
++func TestZCUMainnetUpgradeFinalizeCreditsExactReward(t *testing.T) {
++	for _, test := range []struct {
++		height   uint64
++		coinbase common.Address
++		want     *big.Int
++	}{
++		{zcuMainnetUpgradeActivationHeight - 1, common.HexToAddress("0xe3Aa1b921b0865E4092EB2CE2672Fcac3990Bdfe"), new(big.Int).Mul(big.NewInt(212), big.NewInt(1e18))},
++		{zcuMainnetUpgradeActivationHeight, params.ZCUMainnetUpgradeCoinbaseAddress, new(big.Int).Mul(big.NewInt(3533333333), big.NewInt(1e10))},
++	} {
++		config := mainnetUpgradeTestConfig()
++		parent := testParentHeader()
++		parent.Number = new(big.Int).SetUint64(test.height - 1)
++		header := testChildHeader(config, parent)
++		header.Coinbase = test.coinbase
++		chain := newTestChain(config, parent)
++		engine := New(Config{PowMode: ModeFake}, nil, false)
++		statedb, err := state.New(common.Hash{}, state.NewDatabase(rawdb.NewMemoryDatabase()), nil)
++		if err != nil {
++			t.Fatal(err)
++		}
++		engine.Finalize(chain, header, statedb, nil, nil)
++		if got := statedb.GetBalance(test.coinbase); got.Cmp(test.want) != 0 {
++			t.Fatalf("height %d finalized balance = %v, want %v", test.height, got, test.want)
++		}
++	}
++}
++
++func TestZCUMainnetUpgradeBatchVerificationAcrossActivation(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	parent := testParentHeader()
++	parent.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	parent.Time = uint64(time.Now().Unix() - 300)
++	parent.Difficulty = big.NewInt(600)
++	parent.Coinbase = config.Scrypt.RequiredCoinbaseAddress
++	production := newTestChain(config, parent)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	activation := testChildHeader(config, parent)
++	activation.Time = parent.Time + 30
++	if err := engine.Prepare(production, activation); err != nil {
++		t.Fatal(err)
++	}
++	production.addHeader(activation)
++	next := testChildHeader(config, activation)
++	next.Time = activation.Time + 30
++	if err := engine.Prepare(production, next); err != nil {
++		t.Fatal(err)
++	}
++	validation := newTestChain(config, parent)
++	abort, results := engine.VerifyHeaders(validation, []*types.Header{activation, next}, []bool{false, false})
++	defer close(abort)
++	for height := zcuMainnetUpgradeActivationHeight; height <= zcuMainnetUpgradeActivationHeight+1; height++ {
++		if err := <-results; err != nil {
++			t.Fatalf("batch header %d rejected: %v", height, err)
++		}
++	}
++}
+diff -ruN base/consensus/scrypt/zcu_review2_security_test.go rev/consensus/scrypt/zcu_review2_security_test.go
+--- base/consensus/scrypt/zcu_review2_security_test.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/consensus/scrypt/zcu_review2_security_test.go	2026-11-29 03:23:09.838386242 +0000
+@@ -0,0 +1,99 @@
++package scrypt
++
++import (
++	"math/big"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/ethereum/go-ethereum/core/types"
++	"github.com/ethereum/go-ethereum/params"
++)
++
++func TestZCUUpgradeSinglePositionedChildCommitment(t *testing.T) {
++	childA := make([]byte, 32)
++	childB := make([]byte, 32)
++	childA[0], childB[0] = 0xaa, 0xbb
++	commitA, err := auxPowChildCommitment(childA)
++	if err != nil {
++		t.Fatal(err)
++	}
++	commitB, err := auxPowChildCommitment(childB)
++	if err != nil {
++		t.Fatal(err)
++	}
++	single := &AuxPoWProof{CoinbaseTx: append([]byte{1, 2}, commitA...)}
++	if err := verifyAuxPoWChildCommitmentWithPolicy(single, childA, true); err != nil {
++		t.Fatalf("single matching commitment rejected: %v", err)
++	}
++	double := &AuxPoWProof{CoinbaseTx: append(append([]byte{1, 2}, commitA...), commitB...)}
++	if err := verifyAuxPoWChildCommitment(double, childA); err != nil {
++		t.Fatalf("historical proof shape must remain valid before activation: %v", err)
++	}
++	if err := verifyAuxPoWChildCommitmentWithPolicy(double, childA, true); err == nil {
++		t.Fatal("one parent coinbase committed to two children after activation")
++	}
++	wrong := &AuxPoWProof{CoinbaseTx: append([]byte{1, 2}, commitB...)}
++	if err := verifyAuxPoWChildCommitmentWithPolicy(wrong, childA, true); err == nil {
++		t.Fatal("sole commitment positioned on the wrong child hash was accepted")
++	}
++}
++
++func TestZCUUpgradeMissingHistoryFailsClosed(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	parent := testParentHeader()
++	parent.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight)
++	parent.Difficulty = big.NewInt(100)
++	chain := newTestChain(config, parent)
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	if got := engine.CalcDifficulty(chain, parent.Time+30, parent); got.Sign() != 0 {
++		t.Fatalf("missing activation ancestor returned silent difficulty %v, want invalid zero", got)
++	}
++}
++
++func TestZCUUpgradeExtraDataLimitsAndHistoricalBoundary(t *testing.T) {
++	newHeader := func(extra []byte, upgraded bool) (*params.ChainConfig, *types.Header, *types.Header) {
++		config := mainnetUpgradeTestConfig()
++		parent := testParentHeader()
++		parent.Difficulty = big.NewInt(600)
++		if upgraded {
++			parent.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++		} else {
++			config.ZCUUpgradeBlock = nil
++		}
++		header := testChildHeader(config, parent)
++		header.Difficulty = big.NewInt(1)
++		header.Coinbase = config.Scrypt.RequiredCoinbaseAddress
++		if upgraded {
++			header.Difficulty = big.NewInt(100)
++			header.Coinbase = config.ZCUUpgradeCoinbase
++		}
++		header.Extra = extra
++		return config, parent, header
++	}
++	for _, test := range []struct {
++		name     string
++		extra    []byte
++		upgraded bool
++		wantErr  string
++	}{
++		{name: "legacy 64KiB remains valid", extra: make([]byte, maxAuxPoWExtraDataSize)},
++		{name: "upgraded plain 32 bytes valid", extra: make([]byte, params.MaximumExtraDataSize), upgraded: true},
++		{name: "upgraded plain 33 bytes rejected", extra: make([]byte, params.MaximumExtraDataSize+1), upgraded: true, wantErr: "non-auxpow extra-data too long"},
++		{name: "upgraded 8KiB auxpow header allowed", extra: append([]byte(auxPowMagic), make([]byte, upgradedAuxPoWExtraDataSize-uint64(len(auxPowMagic)))...), upgraded: true},
++		{name: "upgraded 8KiB plus one rejected", extra: append([]byte(auxPowMagic), make([]byte, upgradedAuxPoWExtraDataSize+1-uint64(len(auxPowMagic)))...), upgraded: true, wantErr: "extra-data too long"},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			config, parent, header := newHeader(test.extra, test.upgraded)
++			chain := newTestChain(config, parent)
++			engine := New(Config{PowMode: ModeFake}, nil, false)
++			err := engine.verifyHeader(chain, header, parent, false, false, time.Now().Unix())
++			if test.wantErr == "" && err != nil {
++				t.Fatalf("valid header rejected: %v", err)
++			}
++			if test.wantErr != "" && (err == nil || !strings.Contains(err.Error(), test.wantErr)) {
++				t.Fatalf("error = %v, want containing %q", err, test.wantErr)
++			}
++		})
++	}
++}
+diff -ruN base/consensus/scrypt/zcu_upgrade_disabled_test.go rev/consensus/scrypt/zcu_upgrade_disabled_test.go
+--- base/consensus/scrypt/zcu_upgrade_disabled_test.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/consensus/scrypt/zcu_upgrade_disabled_test.go	2026-11-29 02:47:30.323309727 +0000
+@@ -0,0 +1,44 @@
++package scrypt
++
++import (
++	"github.com/ethereum/go-ethereum/core/types"
++	"math/big"
++	"testing"
++)
++
++func TestZCUUpgradeUnscheduledMainnetPreservesHistoricalRules(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	config.ZCUUpgradeBlock = nil
++	first := testParentHeader()
++	first.Number = big.NewInt(68879)
++	first.Time = 1000000
++	first.Difficulty = big.NewInt(600)
++	chain := newTestChain(config, first)
++	parent := first
++	for height := uint64(68880); height <= 68919; height++ {
++		header := types.CopyHeader(parent)
++		header.ParentHash = parent.Hash()
++		header.Number = new(big.Int).SetUint64(height)
++		header.Time = parent.Time + 180
++		chain.addHeader(header)
++		parent = header
++	}
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	if got := engine.CalcDifficulty(chain, parent.Time+180, parent); got.Cmp(big.NewInt(600)) != 0 {
++		t.Fatalf("unscheduled legacy retarget %v, want 600", got)
++	}
++	height := big.NewInt(68920)
++	if got := ScryptTargetSpacingSecondsAt(config, height); got != 180 {
++		t.Fatalf("unscheduled spacing %d", got)
++	}
++	if got := ScryptRetargetIntervalAt(config, height); got != 40 {
++		t.Fatalf("unscheduled retarget %d", got)
++	}
++	wantReward := new(big.Int).Mul(big.NewInt(212), big.NewInt(1e18))
++	if got := blockRewardAt(config, height); got.Cmp(wantReward) != 0 {
++		t.Fatalf("unscheduled reward %v", got)
++	}
++	if got, ok := config.RequiredCoinbase(height); !ok || got != config.Scrypt.RequiredCoinbaseAddress {
++		t.Fatalf("unscheduled reward destination %s %v", got, ok)
++	}
++}
+diff -ruN base/consensus/scrypt/zcu_upgrade_startup_test.go rev/consensus/scrypt/zcu_upgrade_startup_test.go
+--- base/consensus/scrypt/zcu_upgrade_startup_test.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/consensus/scrypt/zcu_upgrade_startup_test.go	2026-11-29 02:45:57.324306401 +0000
+@@ -0,0 +1,83 @@
++package scrypt
++
++import (
++	"math"
++	"math/big"
++	"math/rand"
++	"testing"
++)
++
++// TestZCUUpgradeLaggedStartupRegression uses the auditor's parent-arrival
++// timestamp model, but adds exact assertions instead of a logging-only probe.
++func TestZCUUpgradeLaggedStartupRegression(t *testing.T) {
++	config := mainnetUpgradeTestConfig()
++	engine := New(Config{PowMode: ModeFake}, nil, false)
++	parent := testParentHeader()
++	parent.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++	parent.Time = 1000000
++	parent.Difficulty = big.NewInt(600)
++	chain := newTestChain(config, parent)
++	arrival := float64(parent.Time) + 180
++	for i, want := range []int64{100, 86, 86, 87} {
++		diff := engine.CalcDifficulty(chain, parent.Time+30, parent)
++		if diff.Cmp(big.NewInt(want)) != 0 {
++			t.Fatalf("lagged startup step %d difficulty=%v, want %d", i, diff, want)
++		}
++		header := testChildHeader(config, parent)
++		header.Difficulty = diff
++		header.Time = uint64(math.Round(arrival))
++		if header.Time <= parent.Time {
++			header.Time = parent.Time + 1
++		}
++		chain.addHeader(header)
++		parent = header
++		arrival += float64(diff.Int64()) * 0.3
++	}
++}
++
++func TestZCUUpgradePaddedWindowStochasticRehearsal(t *testing.T) {
++	for _, lag := range []bool{false, true} {
++		for _, seed := range []int64{1, 2, 3} {
++			config := mainnetUpgradeTestConfig()
++			engine := New(Config{PowMode: ModeFake}, nil, false)
++			parent := testParentHeader()
++			parent.Number = new(big.Int).SetUint64(zcuMainnetUpgradeActivationHeight - 1)
++			parent.Time = 1000000
++			parent.Difficulty = big.NewInt(600)
++			chain := newTestChain(config, parent)
++			arrival := float64(parent.Time)
++			if lag {
++				arrival += 180
++			}
++			rng := rand.New(rand.NewSource(seed))
++			sum := float64(0)
++			for i := 0; i < 240; i++ {
++				diff := engine.CalcDifficulty(chain, parent.Time+30, parent)
++				if diff.Sign() <= 0 {
++					t.Fatalf("lag=%v seed=%d nonpositive difficulty", lag, seed)
++				}
++				solve := rng.ExpFloat64() * float64(diff.Int64()) * 0.3
++				nextArrival := arrival + solve
++				timestamp := nextArrival
++				if lag {
++					timestamp = arrival
++				}
++				header := testChildHeader(config, parent)
++				header.Difficulty = diff
++				header.Time = uint64(math.Round(timestamp))
++				if header.Time <= parent.Time {
++					header.Time = parent.Time + 1
++				}
++				chain.addHeader(header)
++				parent = header
++				arrival = nextArrival
++				sum += solve
++			}
++			mean := sum / 240
++			if mean < 20 || mean > 40 {
++				t.Fatalf("lag=%v seed=%d 240-block mean %.2f outside rehearsal sanity bounds", lag, seed, mean)
++			}
++			t.Logf("lag=%v seed=%d simulated 240-block mean %.2fs", lag, seed, mean)
++		}
++	}
++}
+diff -ruN base/core/forkid/forkid.go rev/core/forkid/forkid.go
+--- base/core/forkid/forkid.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/core/forkid/forkid.go	2026-11-29 03:20:47.055381136 +0000
+@@ -74,8 +74,11 @@
+ 	var next uint64
+ 	for _, fork := range gatherForks(config) {
+ 		if fork <= head {
+-			// Fork already passed, checksum the previous hash and the fork number
++			// Fork already passed, checksum the previous hash and the fork number.
+ 			hash = checksumUpdate(hash, fork)
++			if config.ZCUUpgradeBlock != nil && fork == config.ZCUUpgradeBlock.Uint64() {
++				hash = checksumUpdate(hash, config.ZCUUpgradeParametersChecksum())
++			}
+ 			continue
+ 		}
+ 		next = fork
+@@ -124,6 +127,9 @@
+ 	sums[0] = checksumToBytes(hash)
+ 	for i, fork := range forks {
+ 		hash = checksumUpdate(hash, fork)
++		if config.ZCUUpgradeBlock != nil && fork == config.ZCUUpgradeBlock.Uint64() {
++			hash = checksumUpdate(hash, config.ZCUUpgradeParametersChecksum())
++		}
+ 		sums[i+1] = checksumToBytes(hash)
+ 	}
+ 	// Add two sentries to simplify the fork checks and don't require special
+diff -ruN base/core/forkid/zcu_peer_filter_test.go rev/core/forkid/zcu_peer_filter_test.go
+--- base/core/forkid/zcu_peer_filter_test.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/core/forkid/zcu_peer_filter_test.go	2026-11-29 03:21:09.132381925 +0000
+@@ -0,0 +1,34 @@
++package forkid
++
++import (
++	"github.com/ethereum/go-ethereum/common"
++	"github.com/ethereum/go-ethereum/params"
++	"math/big"
++	"testing"
++)
++
++func TestZCUUpgradePeerScheduleFiltering(t *testing.T) {
++	genesis := common.HexToHash("0x1234")
++	spacing := uint64(30)
++	current := &params.ChainConfig{ZCUUpgradeBlock: big.NewInt(5), ZCUUpgradeCoinbase: params.ZCUMainnetUpgradeCoinbaseAddress, ZCUUpgradeReward: big.NewInt(7), ZCUUpgradeTargetSpacing: &spacing}
++	old := &params.ChainConfig{}
++	different := &params.ChainConfig{ZCUUpgradeBlock: big.NewInt(6), ZCUUpgradeCoinbase: params.ZCUMainnetUpgradeCoinbaseAddress, ZCUUpgradeReward: big.NewInt(7), ZCUUpgradeTargetSpacing: &spacing}
++	before := newFilter(current, genesis, func() uint64 { return 4 })
++	// Future schedule differences are intentionally tolerated by EIP-2124.
++	if err := before(NewID(old, genesis, 4)); err != nil {
++		t.Fatal(err)
++	}
++	if err := before(NewID(different, genesis, 4)); err != nil {
++		t.Fatal(err)
++	}
++	after := newFilter(current, genesis, func() uint64 { return 5 })
++	if err := after(NewID(old, genesis, 5)); err == nil {
++		t.Fatal("accepted unscheduled old peer after fork")
++	}
++	if err := after(NewID(different, genesis, 5)); err == nil {
++		t.Fatal("accepted conflicting schedule after fork")
++	}
++	if err := after(NewID(current, genesis, 5)); err != nil {
++		t.Fatalf("same schedule: %v", err)
++	}
++}
+diff -ruN base/core/forkid/zcu_upgrade_test.go rev/core/forkid/zcu_upgrade_test.go
+--- base/core/forkid/zcu_upgrade_test.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/core/forkid/zcu_upgrade_test.go	2026-11-29 03:21:14.400382113 +0000
+@@ -0,0 +1,37 @@
++package forkid
++
++import (
++	"github.com/ethereum/go-ethereum/common"
++	"github.com/ethereum/go-ethereum/params"
++	"math/big"
++	"testing"
++)
++
++func TestZCUUpgradeForkIDIncludesConfiguredBlock(t *testing.T) {
++	spacing := uint64(30)
++	c := &params.ChainConfig{ChainID: big.NewInt(31273), Scrypt: &params.ScryptConfig{}, ZCUUpgradeBlock: big.NewInt(5), ZCUUpgradeCoinbase: params.ZCUMainnetUpgradeCoinbaseAddress, ZCUUpgradeReward: big.NewInt(7), ZCUUpgradeTargetSpacing: &spacing}
++	forks := gatherForks(c)
++	if len(forks) != 1 || forks[0] != 5 {
++		t.Fatalf("forks=%v, want [5]", forks)
++	}
++	genesis := common.HexToHash("0x1234")
++	before := NewID(c, genesis, 4)
++	after := NewID(c, genesis, 5)
++	if before.Next != 5 || after.Next != 0 || before.Hash == after.Hash {
++		t.Fatalf("fork IDs before=%v after=%v", before, after)
++	}
++	otherReward := *c
++	otherReward.ZCUUpgradeReward = big.NewInt(8)
++	if got := NewID(&otherReward, genesis, 5); got.Hash == after.Hash {
++		t.Fatal("same-height fork with a different reward has the same post-activation ID")
++	}
++	otherWallet := *c
++	otherWallet.ZCUUpgradeCoinbase = common.HexToAddress("0x0000000000000000000000000000000000001234")
++	if got := NewID(&otherWallet, genesis, 5); got.Hash == after.Hash {
++		t.Fatal("same-height fork with a different wallet has the same post-activation ID")
++	}
++	c.ZCUUpgradeBlock = nil
++	if got := NewID(c, genesis, 4); got.Next != 0 || got.Hash != before.Hash {
++		t.Fatalf("unscheduled ID=%v", got)
++	}
++}
+diff -ruN base/core/rawdb/accessors_chain.go rev/core/rawdb/accessors_chain.go
+--- base/core/rawdb/accessors_chain.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/core/rawdb/accessors_chain.go	2026-11-29 03:17:46.757374688 +0000
+@@ -333,9 +333,9 @@
+ 	if count == 0 {
+ 		return rlpHeaders
+ 	}
+-	// read remaining from ancients
+-	max := count * 700
+-	data, err := db.AncientRange(chainFreezerHeaderTable, i+1-count, count, max)
++	// Read remaining from ancients with the upstream 2 MiB sanity limit
++	// (CVE-2024-32972 backport from go-ethereum PR 29534).
++	data, err := db.AncientRange(chainFreezerHeaderTable, i+1-count, count, 2*1024*1024)
+ 	if err == nil && uint64(len(data)) == count {
+ 		// the data is on the order [h, h+1, .., n] -- reordering needed
+ 		for i := range data {
+diff -ruN base/eth/api_scrypt_auxpow.go rev/eth/api_scrypt_auxpow.go
+--- base/eth/api_scrypt_auxpow.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/eth/api_scrypt_auxpow.go	2026-11-29 03:19:35.236378567 +0000
+@@ -5,16 +5,24 @@
+ 	"fmt"
+ 	"strings"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/ethereum/go-ethereum/common"
+ 	zcuscrypt "github.com/ethereum/go-ethereum/consensus/scrypt"
++	"github.com/ethereum/go-ethereum/core/types"
++)
++
++const (
++	auxWorkRetention = 10 * time.Minute
++	auxWorkLimit     = 256
+ )
+ 
+ type ScryptAuxPoWAPI struct {
+ 	e *Ethereum
+ 
+-	auxMu    sync.Mutex
+-	auxWorks map[common.Hash]common.Hash // child hash -> miner task seal hash
++	auxMu        sync.Mutex
++	auxWorks     map[common.Hash]common.Hash // child hash -> miner task seal hash
++	auxWorkTimes map[common.Hash]time.Time
+ }
+ 
+ type ScryptAuxBlockResult struct {
+@@ -31,11 +39,52 @@
+ func NewScryptAuxPoWAPI(e *Ethereum) *ScryptAuxPoWAPI {
+ 	e.Miner().SetAuxPoWOnly(true)
+ 	return &ScryptAuxPoWAPI{
+-		e:        e,
+-		auxWorks: make(map[common.Hash]common.Hash),
++		e:            e,
++		auxWorks:     make(map[common.Hash]common.Hash),
++		auxWorkTimes: make(map[common.Hash]time.Time),
+ 	}
+ }
+ 
++// rememberAuxWork retains recent work for duplicate-submit idempotency while
++// bounding both its lifetime and total entries. Oldest entries are evicted first.
++func (api *ScryptAuxPoWAPI) rememberAuxWork(childHash, sealHash common.Hash, now time.Time) {
++	api.auxMu.Lock()
++	defer api.auxMu.Unlock()
++	if api.auxWorks == nil {
++		api.auxWorks = make(map[common.Hash]common.Hash)
++	}
++	if api.auxWorkTimes == nil {
++		api.auxWorkTimes = make(map[common.Hash]time.Time)
++	}
++	for hash, created := range api.auxWorkTimes {
++		if now.Sub(created) > auxWorkRetention {
++			delete(api.auxWorks, hash)
++			delete(api.auxWorkTimes, hash)
++		}
++	}
++	for len(api.auxWorks) >= auxWorkLimit {
++		var oldestHash common.Hash
++		var oldestTime time.Time
++		first := true
++		for hash, created := range api.auxWorkTimes {
++			if first || created.Before(oldestTime) {
++				oldestHash, oldestTime, first = hash, created, false
++			}
++		}
++		if first {
++			// Defensive repair for a map assembled without timestamps.
++			for hash := range api.auxWorks {
++				oldestHash = hash
++				break
++			}
++		}
++		delete(api.auxWorks, oldestHash)
++		delete(api.auxWorkTimes, oldestHash)
++	}
++	api.auxWorks[childHash] = sealHash
++	api.auxWorkTimes[childHash] = now
++}
++
+ func (api *ScryptAuxPoWAPI) CreateAuxBlock(address string) (*ScryptAuxBlockResult, error) {
+ 	if api == nil || api.e == nil || api.e.Miner() == nil {
+ 		return nil, errors.New("scrypt: auxpow api not initialized")
+@@ -52,9 +101,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	api.auxMu.Lock()
+-	api.auxWorks[childHash] = sealHash
+-	api.auxMu.Unlock()
++	api.rememberAuxWork(childHash, sealHash, time.Now())
+ 	if header == nil || header.Difficulty == nil || header.Difficulty.Sign() <= 0 {
+ 		return nil, errors.New("scrypt: invalid auxpow pending difficulty")
+ 	}
+@@ -74,8 +121,8 @@
+ 		ChainID:          chainID,
+ 		Difficulty:       header.Difficulty.String(),
+ 		CoinbaseMaturity: zcuscrypt.ZCUCoinbaseMaturity(),
+-		TargetSpacing:    zcuscrypt.ScryptTargetSpacingSeconds(),
+-		RetargetInterval: zcuscrypt.ScryptRetargetInterval(),
++		TargetSpacing:    zcuscrypt.ScryptTargetSpacingSecondsAt(api.e.BlockChain().Config(), header.Number),
++		RetargetInterval: zcuscrypt.ScryptRetargetIntervalAt(api.e.BlockChain().Config(), header.Number),
+ 	}, nil
+ }
+ 
+@@ -107,9 +154,16 @@
+ 		return false, err
+ 	}
+ 
+-	if err := zcuscrypt.VerifyAuxPoWExtraForHeader(header, extra); err != nil {
++	strict := api.e.BlockChain().Config().IsZCUMainnetUpgradeActive(header.Number)
++	if err := zcuscrypt.VerifyAuxPoWExtraForHeaderWithPolicy(header, extra, strict); err != nil {
+ 		return false, err
+ 	}
++	sealedHeader := types.CopyHeader(header)
++	sealedHeader.Extra = append([]byte(nil), extra...)
++	if api.e.BlockChain().HasBlock(sealedHeader.Hash(), sealedHeader.Number.Uint64()) {
++		// Re-submitting the exact imported block is an idempotent pool success.
++		return true, nil
++	}
+ 
+ 	if err := api.e.Miner().SubmitAuxPoWSeal(sealHash, extra); err != nil {
+ 		return false, err
+diff -ruN base/eth/protocols/eth/handlers.go rev/eth/protocols/eth/handlers.go
+--- base/eth/protocols/eth/handlers.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/eth/protocols/eth/handlers.go	2026-11-29 03:17:46.082374663 +0000
+@@ -140,6 +140,11 @@
+ }
+ 
+ func serviceContiguousBlockHeaderQuery(chain *core.BlockChain, query *GetBlockHeadersPacket) []rlp.RawValue {
++	// Reject the zero-count case before count-1 can wrap to MaxUint64 in the
++	// hash-based descendant path (CVE-2024-32972).
++	if query.Amount == 0 {
++		return nil
++	}
+ 	count := query.Amount
+ 	if count > maxHeadersServe {
+ 		count = maxHeadersServe
+diff -ruN base/eth/protocols/eth/zcu_security_test.go rev/eth/protocols/eth/zcu_security_test.go
+--- base/eth/protocols/eth/zcu_security_test.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/eth/protocols/eth/zcu_security_test.go	2026-11-29 03:19:42.353378822 +0000
+@@ -0,0 +1,22 @@
++package eth
++
++import (
++	"testing"
++
++	"github.com/ethereum/go-ethereum/common"
++)
++
++func TestServiceContiguousBlockHeaderQueryZeroAmountCannotUnderflow(t *testing.T) {
++	backend := newTestBackend(8)
++	defer backend.close()
++	for _, origin := range []HashOrNumber{
++		{Hash: backend.chain.CurrentBlock().Hash()},
++		{Number: backend.chain.CurrentBlock().NumberU64()},
++		{Hash: common.HexToHash("0xdeadbeef")},
++	} {
++		query := &GetBlockHeadersPacket{Origin: origin, Amount: 0}
++		if got := serviceContiguousBlockHeaderQuery(backend.chain, query); len(got) != 0 {
++			t.Fatalf("zero-count request returned %d headers, want none", len(got))
++		}
++	}
++}
+diff -ruN base/eth/zcu_review2_pool_test.go rev/eth/zcu_review2_pool_test.go
+--- base/eth/zcu_review2_pool_test.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/eth/zcu_review2_pool_test.go	2026-11-29 03:19:41.500378791 +0000
+@@ -0,0 +1,39 @@
++package eth
++
++import (
++	"encoding/binary"
++	"testing"
++	"time"
++
++	"github.com/ethereum/go-ethereum/common"
++)
++
++func TestZCUAuxWorkCacheBoundedAndExpires(t *testing.T) {
++	api := &ScryptAuxPoWAPI{}
++	now := time.Unix(1000000, 0)
++	for i := 0; i < auxWorkLimit+17; i++ {
++		var child, seal common.Hash
++		binary.BigEndian.PutUint64(child[:8], uint64(i))
++		binary.BigEndian.PutUint64(seal[:8], uint64(i+1000))
++		api.rememberAuxWork(child, seal, now.Add(time.Duration(i)*time.Second))
++	}
++	if got := len(api.auxWorks); got != auxWorkLimit {
++		t.Fatalf("work entries = %d, want cap %d", got, auxWorkLimit)
++	}
++	var oldest common.Hash
++	if _, ok := api.auxWorks[oldest]; ok {
++		t.Fatal("oldest work was not evicted at the cap")
++	}
++	var newest common.Hash
++	binary.BigEndian.PutUint64(newest[:8], uint64(auxWorkLimit+16))
++	if _, ok := api.auxWorks[newest]; !ok {
++		t.Fatal("newest work missing")
++	}
++	api.rememberAuxWork(common.Hash{0xff}, common.Hash{0xee}, now.Add(auxWorkRetention+time.Hour))
++	if _, ok := api.auxWorks[newest]; ok {
++		t.Fatal("expired work was not pruned")
++	}
++	if got := len(api.auxWorks); got != 1 {
++		t.Fatalf("expired cache left %d entries, want only the new one", got)
++	}
++}
+diff -ruN base/eth/zcu_upgrade_peer_rehearsal_test.go rev/eth/zcu_upgrade_peer_rehearsal_test.go
+--- base/eth/zcu_upgrade_peer_rehearsal_test.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/eth/zcu_upgrade_peer_rehearsal_test.go	2026-11-29 04:03:46.229473374 +0000
+@@ -0,0 +1,255 @@
++package eth
++
++import (
++	"errors"
++	"math/big"
++	"os"
++	"testing"
++	"time"
++
++	"github.com/ethereum/go-ethereum/common"
++	"github.com/ethereum/go-ethereum/core"
++	"github.com/ethereum/go-ethereum/eth/downloader"
++	"github.com/ethereum/go-ethereum/eth/ethconfig"
++	"github.com/ethereum/go-ethereum/log"
++	"github.com/ethereum/go-ethereum/node"
++	"github.com/ethereum/go-ethereum/p2p"
++	"github.com/ethereum/go-ethereum/params"
++)
++
++// TestZCUUpgradeOpenPeerSyncRehearsal proves the open-public peering decision
++// end to end: two independent nodes, each with its own data directory and real
++// TCP listener, connect and synchronize over the wire with no authentication
++// certificate configured on either side. It then mines across the scheduled
++// activation and requires the follower to reproduce the wallet and reward
++// switch through the production downloader, not an in-process InsertChain
++// shortcut.
++//
++// Opt-in only: set ZCU_PEER_REHEARSAL=1. No production node, pool, file or
++// credential is touched.
++func TestZCUUpgradeOpenPeerSyncRehearsal(t *testing.T) {
++	if os.Getenv("ZCU_PEER_REHEARSAL") != "1" {
++		t.Skip("opt-in open-peer sync rehearsal; set ZCU_PEER_REHEARSAL=1")
++	}
++	if os.Getenv("ZCU_PEER_DEBUG") == "1" {
++		log.Root().SetHandler(log.LvlFilterHandler(log.LvlTrace, log.StreamHandler(os.Stderr, log.TerminalFormat(false))))
++	}
++
++	cfg := *params.AllEthashProtocolChanges
++	cfg.ChainID = big.NewInt(31273)
++	cfg.Ethash = nil
++	cfg.Scrypt = &params.ScryptConfig{
++		RequiredCoinbaseAddress:          common.HexToAddress("0xe3Aa1b921b0865E4092EB2CE2672Fcac3990Bdfe"),
++		RequiredCoinbaseActivationHeight: big.NewInt(1),
++	}
++	cfg.ZCUUpgradeBlock = big.NewInt(2)
++	cfg.ZCUUpgradeCoinbase = common.HexToAddress("0x0000000000000000000000000000000000001234")
++	cfg.ZCUUpgradeReward = new(big.Int).Mul(big.NewInt(7), big.NewInt(1e18))
++	cfg.ZCUUpgradeTargetSpacing = new(uint64)
++	*cfg.ZCUUpgradeTargetSpacing = 30
++
++	genesis := &core.Genesis{
++		Config:     &cfg,
++		Timestamp:  uint64(time.Now().Unix() - 3600),
++		Difficulty: big.NewInt(1),
++		GasLimit:   30000000,
++		Alloc:      core.GenesisAlloc{},
++	}
++
++	// Neither side configures ZCURootKey or ZCUAuthKey: this is the open-public
++	// peering arrangement Bobby selected, so a certificate gate still present
++	// anywhere in the handshake would fail the peer-count assertion below.
++	minerStack, err := node.New(&node.Config{
++		Name:    "zcu-peer-miner",
++		DataDir: t.TempDir(),
++		P2P: p2p.Config{
++			ListenAddr:  "127.0.0.1:0",
++			MaxPeers:    2,
++			DialRatio:   2,
++			NoDiscovery: true,
++		},
++	})
++	if err != nil {
++		t.Fatalf("miner stack: %v", err)
++	}
++	defer minerStack.Close()
++
++	followerStack, err := node.New(&node.Config{
++		Name:    "zcu-peer-follower",
++		DataDir: t.TempDir(),
++		P2P: p2p.Config{
++			ListenAddr:  "127.0.0.1:0",
++			MaxPeers:    2,
++			DialRatio:   2,
++			NoDiscovery: true,
++		},
++	})
++	if err != nil {
++		t.Fatalf("follower stack: %v", err)
++	}
++	defer followerStack.Close()
++
++	serviceCfg := func() ethconfig.Config {
++		sc := ethconfig.Defaults
++		sc.Genesis = genesis
++		sc.NetworkId = 31273
++		sc.SyncMode = downloader.FullSync
++		sc.EthDiscoveryURLs = nil
++		sc.SnapDiscoveryURLs = nil
++		sc.TxPool.Journal = ""
++		sc.Miner.Recommit = time.Hour
++		sc.DatabaseCache = 64
++		sc.TrieCleanCache = 32
++		sc.TrieDirtyCache = 32
++		sc.SnapshotCache = 0
++		return sc
++	}
++
++	minerServiceCfg := serviceCfg()
++	minerService, err := New(minerStack, &minerServiceCfg)
++	if err != nil {
++		t.Fatalf("miner service: %v", err)
++	}
++	followerServiceCfg := serviceCfg()
++	followerService, err := New(followerStack, &followerServiceCfg)
++	if err != nil {
++		t.Fatalf("follower service: %v", err)
++	}
++	if err := minerStack.Start(); err != nil {
++		t.Fatalf("miner start: %v", err)
++	}
++	if err := followerStack.Start(); err != nil {
++		t.Fatalf("follower start: %v", err)
++	}
++
++	// Connect the follower to the miner over a real socket using the miner's own
++	// published identity. No certificate, no allow-list, no boot node.
++	minerNode := minerStack.Server().Self()
++	if minerNode == nil {
++		t.Fatal("miner has no published node identity")
++	}
++	followerStack.Server().AddPeer(minerNode)
++
++	if err := waitForPeers(minerStack, followerStack, 30*time.Second); err != nil {
++		t.Fatalf("open peering failed: %v", err)
++	}
++	t.Logf("peered without certificates: miner=%d follower=%d",
++		minerStack.Server().PeerCount(), followerStack.Server().PeerCount())
++
++	// Mine three real Scrypt blocks across activation on the miner side only.
++	api := NewScryptAuxPoWAPI(minerService)
++	minerService.Miner().Start(cfg.Scrypt.RequiredCoinbaseAddress)
++	defer minerService.Miner().Stop()
++
++	for height := uint64(1); height <= 3; height++ {
++		work := awaitAuxWork(t, api, cfg.Scrypt.RequiredCoinbaseAddress.Hex())
++		child := common.HexToHash("0x" + work.Hash)
++		api.auxMu.Lock()
++		seal := api.auxWorks[child]
++		api.auxMu.Unlock()
++		header, err := minerService.Miner().AuxPoWPendingHeader(seal)
++		if err != nil {
++			t.Fatalf("height %d pending header: %v", height, err)
++		}
++		if header.Number.Uint64() != height {
++			t.Fatalf("height %d work metadata says %d", height, header.Number.Uint64())
++		}
++		proof := mineZCURehearsalYiimpProof(t, child, header)
++		if ok, err := api.SubmitAuxBlock(work.Hash, proof); err != nil || !ok {
++			t.Fatalf("height %d submit: ok=%v err=%v", height, ok, err)
++		}
++		if imported := minerService.BlockChain().CurrentBlock(); imported.NumberU64() != height {
++			t.Fatalf("height %d miner readback %d", height, imported.NumberU64())
++		}
++		t.Logf("mined height %d with a real Scrypt parent proof", height)
++	}
++
++	// The follower must reach the same tip through the production downloader.
++	if err := waitForSync(minerService, followerService, 3, 5*time.Minute); err != nil {
++		t.Fatalf("follower sync failed: %v", err)
++	}
++
++	minerTip := minerService.BlockChain().CurrentBlock()
++	followerTip := followerService.BlockChain().CurrentBlock()
++	if followerTip.Hash() != minerTip.Hash() {
++		t.Fatalf("tip mismatch: miner=%s follower=%s", minerTip.Hash().Hex(), followerTip.Hash().Hex())
++	}
++	if minerStack.Server().PeerCount() < 1 || followerStack.Server().PeerCount() < 1 {
++		t.Fatal("peers dropped across activation; parameter checksums disagree")
++	}
++
++	// Verify the wallet and reward switch as observed by the follower, which
++	// imported every block through independent consensus verification.
++	wantOld := cfg.Scrypt.RequiredCoinbaseAddress
++	wantNew := cfg.ZCUUpgradeCoinbase
++	for height := uint64(1); height <= 3; height++ {
++		block := followerService.BlockChain().GetBlockByNumber(height)
++		if block == nil {
++			t.Fatalf("follower missing block %d", height)
++		}
++		want := wantOld
++		if height >= 2 {
++			want = wantNew
++		}
++		if block.Coinbase() != want {
++			t.Fatalf("follower block %d coinbase %s, want %s", height, block.Coinbase().Hex(), want.Hex())
++		}
++	}
++
++	state, err := followerService.BlockChain().State()
++	if err != nil {
++		t.Fatalf("follower state: %v", err)
++	}
++	newBalance := state.GetBalance(wantNew)
++	twoBlocks := new(big.Int).Mul(cfg.ZCUUpgradeReward, big.NewInt(2))
++	if newBalance.Cmp(twoBlocks) != 0 {
++		t.Fatalf("upgrade wallet balance %s, want %s", newBalance.String(), twoBlocks.String())
++	}
++	if state.GetBalance(wantOld).Sign() <= 0 {
++		t.Fatal("legacy wallet received nothing before activation")
++	}
++	t.Logf("follower confirms switch: blocks 2-3 paid %s ZCU each to %s",
++		new(big.Float).Quo(new(big.Float).SetInt(twoBlocks), big.NewFloat(1e18)).Text('f', 8), wantNew.Hex())
++
++	t.Log("OPEN-PEER SYNC REHEARSAL COMPLETE: certificate-free handshake, downloader sync, activation switch verified. Nothing deployed.")
++}
++
++// awaitAuxWork retries work creation because the miner needs a moment to build
++// the first pending block after start.
++func awaitAuxWork(t *testing.T, api *ScryptAuxPoWAPI, address string) *ScryptAuxBlockResult {
++	t.Helper()
++	deadline := time.Now().Add(60 * time.Second)
++	var lastErr error
++	for time.Now().Before(deadline) {
++		work, err := api.CreateAuxBlock(address)
++		if err == nil && work != nil {
++			return work
++		}
++		lastErr = err
++		time.Sleep(50 * time.Millisecond)
++	}
++	t.Fatalf("no auxpow work: %v", lastErr)
++	return nil
++}
++
++func waitForPeers(minerStack, followerStack *node.Node, timeout time.Duration) error {
++	deadline := time.Now().Add(timeout)
++	for time.Now().Before(deadline) {
++		if minerStack.Server().PeerCount() >= 1 && followerStack.Server().PeerCount() >= 1 {
++			return nil
++		}
++		time.Sleep(100 * time.Millisecond)
++	}
++	return errors.New("peers never established")
++}
++
++func waitForSync(minerService, followerService *Ethereum, height uint64, timeout time.Duration) error {
++	deadline := time.Now().Add(timeout)
++	for time.Now().Before(deadline) {
++		if followerService.BlockChain().CurrentBlock().NumberU64() >= height {
++			return nil
++		}
++		time.Sleep(200 * time.Millisecond)
++	}
++	return errors.New("follower did not reach the target height")
++}
+diff -ruN base/eth/zcu_upgrade_rehearsal_test.go rev/eth/zcu_upgrade_rehearsal_test.go
+--- base/eth/zcu_upgrade_rehearsal_test.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/eth/zcu_upgrade_rehearsal_test.go	2026-11-29 03:21:13.176382070 +0000
+@@ -0,0 +1,228 @@
++package eth
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/binary"
++	"encoding/hex"
++	"math/big"
++	"os"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/ethereum/go-ethereum/common"
++	zcuscrypt "github.com/ethereum/go-ethereum/consensus/scrypt"
++	"github.com/ethereum/go-ethereum/core"
++	"github.com/ethereum/go-ethereum/core/rawdb"
++	"github.com/ethereum/go-ethereum/core/types"
++	"github.com/ethereum/go-ethereum/core/vm"
++	"github.com/ethereum/go-ethereum/eth/downloader"
++	"github.com/ethereum/go-ethereum/eth/ethconfig"
++	"github.com/ethereum/go-ethereum/node"
++	"github.com/ethereum/go-ethereum/p2p"
++	"github.com/ethereum/go-ethereum/params"
++	xscrypt "golang.org/x/crypto/scrypt"
++)
++
++// This opt-in CPU rehearsal mines real Scrypt parent proofs and exercises the
++// production CreateAuxBlock -> SubmitAuxBlock -> worker import-ack path. It uses
++// a temporary private chain and no public peer, production file or credential.
++func TestZCUUpgradePrivateImportRehearsal(t *testing.T) {
++	if os.Getenv("ZCU_PRIVATE_REHEARSAL") != "1" {
++		t.Skip("opt-in real Scrypt proof rehearsal; set ZCU_PRIVATE_REHEARSAL=1")
++	}
++	cfg := *params.AllEthashProtocolChanges
++	cfg.ChainID = big.NewInt(31273)
++	cfg.Ethash = nil
++	cfg.Scrypt = &params.ScryptConfig{
++		RequiredCoinbaseAddress: common.HexToAddress("0xe3Aa1b921b0865E4092EB2CE2672Fcac3990Bdfe"), RequiredCoinbaseActivationHeight: big.NewInt(1),
++	}
++	cfg.ZCUUpgradeBlock = big.NewInt(2)
++	cfg.ZCUUpgradeCoinbase = common.HexToAddress("0x0000000000000000000000000000000000001234")
++	cfg.ZCUUpgradeReward = new(big.Int).Mul(big.NewInt(7), big.NewInt(1e18))
++	cfg.ZCUUpgradeTargetSpacing = new(uint64)
++	*cfg.ZCUUpgradeTargetSpacing = 30
++	genesis := &core.Genesis{Config: &cfg, Timestamp: uint64(time.Now().Unix() - 3600), Difficulty: big.NewInt(1), GasLimit: 30000000, Alloc: core.GenesisAlloc{}}
++	stack, err := node.New(&node.Config{Name: "zcu-private-rehearsal", DataDir: t.TempDir(), P2P: p2p.Config{ListenAddr: "127.0.0.1:0", MaxPeers: 0, NoDiscovery: true, NoDial: true}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer stack.Close()
++	serviceCfg := ethconfig.Defaults
++	serviceCfg.Genesis = genesis
++	serviceCfg.NetworkId = 31273
++	serviceCfg.SyncMode = downloader.FullSync
++	serviceCfg.EthDiscoveryURLs = nil
++	serviceCfg.SnapDiscoveryURLs = nil
++	serviceCfg.TxPool.Journal = ""
++	serviceCfg.Miner.Recommit = time.Hour
++	serviceCfg.DatabaseCache = 16
++	serviceCfg.TrieCleanCache = 16
++	serviceCfg.TrieDirtyCache = 16
++	serviceCfg.SnapshotCache = 0
++	service, err := New(stack, &serviceCfg)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := stack.Start(); err != nil {
++		t.Fatal(err)
++	}
++	api := NewScryptAuxPoWAPI(service)
++	service.Miner().Start(cfg.Scrypt.RequiredCoinbaseAddress)
++
++	// A second independent chain imports the submitted blocks through InsertChain
++	// with real consensus verification, not the miner's trusted-state write path.
++	observerDB := rawdb.NewMemoryDatabase()
++	defer observerDB.Close()
++	genesis.MustCommit(observerDB)
++	observer, err := core.NewBlockChain(observerDB, &core.CacheConfig{TrieDirtyDisabled: true}, &cfg, zcuscrypt.New(zcuscrypt.Config{}, nil, false), vm.Config{}, nil, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer observer.Stop()
++	for height := uint64(1); height <= 3; height++ {
++		deadline := time.Now().Add(20 * time.Second)
++		var work *ScryptAuxBlockResult
++		for time.Now().Before(deadline) {
++			work, err = api.CreateAuxBlock(cfg.Scrypt.RequiredCoinbaseAddress.Hex())
++			if err == nil {
++				break
++			}
++			time.Sleep(20 * time.Millisecond)
++		}
++		if err != nil || work == nil {
++			t.Fatalf("height %d no work: %v", height, err)
++		}
++		child := common.HexToHash("0x" + work.Hash)
++		api.auxMu.Lock()
++		seal := api.auxWorks[child]
++		api.auxMu.Unlock()
++		header, err := service.Miner().AuxPoWPendingHeader(seal)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if header.Number.Uint64() != height {
++			t.Fatalf("work height %d, want %d", header.Number.Uint64(), height)
++		}
++		wantWallet := cfg.Scrypt.RequiredCoinbaseAddress
++		wantSpacing, wantInterval := uint64(180), uint64(40)
++		if height >= 2 {
++			wantWallet = cfg.ZCUUpgradeCoinbase
++			wantSpacing = 30
++			wantInterval = 1
++		}
++		if header.Coinbase != wantWallet || work.TargetSpacing != wantSpacing || work.RetargetInterval != wantInterval || work.ChainID != 31273 {
++			t.Fatalf("height %d wrong work metadata: %+v coinbase=%s", height, work, header.Coinbase)
++		}
++		if ok, err := api.SubmitAuxBlock(work.Hash, "not-hex"); ok || err == nil {
++			t.Fatal("invalid proof accepted")
++		}
++		proof := mineZCURehearsalYiimpProof(t, child, header)
++		if ok, err := api.SubmitAuxBlock(work.Hash, proof); err != nil || !ok {
++			t.Fatalf("height %d pool submit: ok=%v err=%v", height, ok, err)
++		}
++		if ok, err := api.SubmitAuxBlock(work.Hash, proof); err != nil || !ok {
++			t.Fatalf("height %d exact duplicate must be idempotent: ok=%v err=%v", height, ok, err)
++		}
++		imported := service.BlockChain().CurrentBlock()
++		if imported.NumberU64() != height || imported.Coinbase() != wantWallet {
++			t.Fatalf("height %d canonical readback mismatch", height)
++		}
++		if _, err := observer.InsertChain([]*types.Block{imported}); err != nil {
++			t.Fatalf("observer import height %d: %v", height, err)
++		}
++		if observer.CurrentBlock().Hash() != imported.Hash() {
++			t.Fatal("two-node tip mismatch")
++		}
++		st, err := observer.State()
++		if err != nil {
++			t.Fatal(err)
++		}
++		if height == 1 {
++			want := new(big.Int).Mul(big.NewInt(212), big.NewInt(1e18))
++			if st.GetBalance(wantWallet).Cmp(want) != 0 {
++				t.Fatalf("legacy reward balance=%v", st.GetBalance(wantWallet))
++			}
++		}
++		if height >= 2 {
++			want := new(big.Int).Mul(new(big.Int).Set(cfg.ZCUUpgradeReward), new(big.Int).SetUint64(height-1))
++			if st.GetBalance(wantWallet).Cmp(want) != 0 {
++				t.Fatalf("new reward balance=%v want %v", st.GetBalance(wantWallet), want)
++			}
++		}
++		t.Logf("REAL IMPORT height=%d spacing=%d difficulty=%s wallet=%s hash=%s observer matched", height, work.TargetSpacing, work.Difficulty, wantWallet, imported.Hash())
++	}
++}
++
++func mineZCURehearsalYiimpProof(t *testing.T, child common.Hash, header *types.Header) string {
++	t.Helper()
++	// One parent coinbase transaction, no merkle siblings, one ZCU commitment.
++	script := append([]byte("ZCUAUXCOMMIT"), child.Bytes()...)
++	coinbase := []byte{1, 0, 0, 0, 1}
++	coinbase = append(coinbase, make([]byte, 32)...)
++	coinbase = append(coinbase, 255, 255, 255, 255, byte(len(script)))
++	coinbase = append(coinbase, script...)
++	coinbase = append(coinbase, 255, 255, 255, 255, 1)
++	coinbase = append(coinbase, make([]byte, 8)...)
++	coinbase = append(coinbase, 1, 81, 0, 0, 0, 0)
++	first := sha256.Sum256(coinbase)
++	root := sha256.Sum256(first[:])
++	base := make([]byte, 80)
++	binary.LittleEndian.PutUint32(base, 1)
++	copy(base[36:68], root[:])
++	binary.LittleEndian.PutUint32(base[68:72], uint32(header.Time))
++	target := zcuscrypt.DifficultyToTargetAt(header.Difficulty, header.Number.Uint64())
++	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Minute)
++	defer cancel()
++	found := make(chan []byte, 1)
++	var wg sync.WaitGroup
++	for worker := uint32(0); worker < 4; worker++ {
++		wg.Add(1)
++		go func(start uint32) {
++			defer wg.Done()
++			parent := append([]byte(nil), base...)
++			for nonce := start; nonce < 50000000; nonce += 4 {
++				if nonce%4096 < 4 {
++					select {
++					case <-ctx.Done():
++						return
++					default:
++					}
++				}
++				binary.LittleEndian.PutUint32(parent[76:], nonce)
++				hash, err := xscrypt.Key(parent, parent, 1024, 1, 1, 32)
++				if err != nil {
++					cancel()
++					return
++				}
++				for i, j := 0, len(hash)-1; i < j; i, j = i+1, j-1 {
++					hash[i], hash[j] = hash[j], hash[i]
++				}
++				if new(big.Int).SetBytes(hash).Cmp(target) <= 0 {
++					select {
++					case found <- append([]byte(nil), parent...):
++					default:
++					}
++					cancel()
++					return
++				}
++			}
++		}(worker)
++	}
++	done := make(chan struct{})
++	go func() { wg.Wait(); close(done) }()
++	<-done
++	var parent []byte
++	select {
++	case parent = <-found:
++	default:
++		t.Fatal("no real Scrypt proof within CPU budget")
++	}
++	p1 := sha256.Sum256(parent)
++	p2 := sha256.Sum256(p1[:])
++	raw := append(append([]byte(nil), coinbase...), p2[:]...)
++	raw = append(raw, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) // branch lengths and indexes, both zero
++	raw = append(raw, parent...)
++	return hex.EncodeToString(raw)
++}
+diff -ruN base/miner/auxpow.go rev/miner/auxpow.go
+--- base/miner/auxpow.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/miner/auxpow.go	2026-11-29 03:17:58.951375124 +0000
+@@ -11,6 +11,7 @@
+ var (
+ 	errAuxPoWNoPendingWork = errors.New("miner: no pending auxpow work")
+ 	errAuxPoWUnknownWork   = errors.New("miner: unknown auxpow work")
++	errAuxPoWStaleWork     = errors.New("miner: stale auxpow work")
+ 	errAuxPoWEmptyExtra    = errors.New("miner: empty auxpow extra")
+ 	errAuxPoWImportTimeout = errors.New("miner: auxpow import timeout")
+ )
+@@ -109,6 +110,12 @@
+ 	}
+ 
+ 	header := types.CopyHeader(task.block.Header())
++	if w.chain != nil {
++		head := w.chain.CurrentBlock()
++		if head == nil || header.Number == nil || header.Number.Uint64() != head.NumberU64()+1 || header.ParentHash != head.Hash() {
++			return errAuxPoWStaleWork
++		}
++	}
+ 	header.Extra = append([]byte(nil), extra...)
+ 
+ 	// resultLoop looks up pending tasks by engine.SealHash(block.Header()).
+diff -ruN base/miner/worker.go rev/miner/worker.go
+--- base/miner/worker.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/miner/worker.go	2026-11-29 03:17:47.387374710 +0000
+@@ -699,7 +699,9 @@
+ 			}
+ 			// Short circuit when receiving duplicate result caused by resubmitting.
+ 			if w.chain.HasBlock(block.Hash(), block.NumberU64()) {
+-				w.notifyAuxPoWImportAck(block.Hash(), errors.New("miner: auxpow block already known"))
++				// A repeated AuxPoW submission for the exact imported block is an
++				// idempotent success, not a rejected pool share.
++				w.notifyAuxPoWImportAck(block.Hash(), nil)
+ 				continue
+ 			}
+ 			var (
+diff -ruN base/miner/zcu_review2_stale_test.go rev/miner/zcu_review2_stale_test.go
+--- base/miner/zcu_review2_stale_test.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/miner/zcu_review2_stale_test.go	2026-11-29 03:19:43.535378864 +0000
+@@ -0,0 +1,32 @@
++package miner
++
++import (
++	"errors"
++	"math/big"
++	"testing"
++	"time"
++
++	"github.com/ethereum/go-ethereum/common"
++	"github.com/ethereum/go-ethereum/consensus/ethash"
++	"github.com/ethereum/go-ethereum/core/rawdb"
++	"github.com/ethereum/go-ethereum/core/types"
++	"github.com/ethereum/go-ethereum/params"
++)
++
++func TestSubmitAuxPoWSealRejectsStaleTaskBeforeSideBlockWrite(t *testing.T) {
++	w, _ := newTestWorker(t, params.TestChainConfig, ethash.NewFaker(), rawdb.NewMemoryDatabase(), 0)
++	defer w.close()
++	head := w.chain.CurrentBlock()
++	stale := types.NewBlockWithHeader(&types.Header{
++		ParentHash: head.ParentHash(),
++		Number:     new(big.Int).Set(head.Number()),
++		Difficulty: big.NewInt(1),
++	})
++	sealHash := common.HexToHash("0x1234")
++	w.pendingMu.Lock()
++	w.pendingTasks[sealHash] = &task{block: stale, createdAt: time.Now()}
++	w.pendingMu.Unlock()
++	if err := w.submitAuxPoWSeal(sealHash, []byte("auxpow")); !errors.Is(err, errAuxPoWStaleWork) {
++		t.Fatalf("stale submit error = %v, want %v", err, errAuxPoWStaleWork)
++	}
++}
+diff -ruN base/p2p/peer.go rev/p2p/peer.go
+--- base/p2p/peer.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/p2p/peer.go	2026-11-29 03:18:01.164375203 +0000
+@@ -112,6 +112,7 @@
+ 	wg       sync.WaitGroup
+ 	protoErr chan error
+ 	closed   chan struct{}
++	pingRecv chan struct{}
+ 	disc     chan DiscReason
+ 
+ 	// events receives message send / receive events if set
+@@ -233,6 +234,7 @@
+ 		disc:     make(chan DiscReason),
+ 		protoErr: make(chan error, len(protomap)+1), // protocols + pingLoop
+ 		closed:   make(chan struct{}),
++		pingRecv: make(chan struct{}, 16),
+ 		log:      log.New("id", conn.node.ID(), "conn", conn.flags),
+ 	}
+ 	return p
+@@ -293,9 +295,11 @@
+ }
+ 
+ func (p *Peer) pingLoop() {
+-	ping := time.NewTimer(pingInterval)
+ 	defer p.wg.Done()
++
++	ping := time.NewTimer(pingInterval)
+ 	defer ping.Stop()
++
+ 	for {
+ 		select {
+ 		case <-ping.C:
+@@ -304,6 +308,10 @@
+ 				return
+ 			}
+ 			ping.Reset(pingInterval)
++
++		case <-p.pingRecv:
++			SendItems(p.rw, pongMsg)
++
+ 		case <-p.closed:
+ 			return
+ 		}
+@@ -330,7 +338,10 @@
+ 	switch {
+ 	case msg.Code == pingMsg:
+ 		msg.Discard()
+-		go SendItems(p.rw, pongMsg)
++		select {
++		case p.pingRecv <- struct{}{}:
++		case <-p.closed:
++		}
+ 	case msg.Code == discMsg:
+ 		// This is the last message. We don't need to discard or
+ 		// check errors because, the connection will be closed after it.
+diff -ruN base/p2p/server.go rev/p2p/server.go
+--- base/p2p/server.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/p2p/server.go	2026-11-29 03:18:38.209376528 +0000
+@@ -194,7 +194,6 @@
+ 	DiscV5    *discover.UDPv5
+ 	discmix   *enode.FairMix
+ 	dialsched *dialScheduler
+-	zcuAuth   *zcuNodeAuth
+ 
+ 	// Channels into the run loop.
+ 	quit                    chan struct{}
+@@ -508,16 +507,9 @@
+ 	}
+ 	sort.Sort(capsByNameAndVersion(srv.ourHandshake.Caps))
+ 
+-	if srv.Config.ZCURootKey != "" || srv.Config.ZCUAuthKey != "" {
+-		auth, err := newZCUNodeAuth(srv.Config.ZCURootKey, srv.Config.ZCUAuthKey)
+-		if err != nil {
+-			return err
+-		}
+-		srv.zcuAuth = auth
+-		if auth.handshake != nil {
+-			srv.ourHandshake.Rest = append(srv.ourHandshake.Rest, auth.handshake)
+-		}
+-	}
++	// ZCURootKey and ZCUAuthKey are intentionally ignored. ZCU is an open
++	// public network; legacy certificate flags must not gate peers or prevent
++	// an existing configured node from starting.
+ 
+ 	// Create the local node.
+ 	db, err := enode.OpenDB(srv.Config.NodeDatabase)
+@@ -1010,12 +1002,6 @@
+ 		clog.Trace("Wrong devp2p handshake identity", "phsid", hex.EncodeToString(phs.ID))
+ 		return DiscUnexpectedIdentity
+ 	}
+-	if srv.zcuAuth != nil && srv.zcuAuth.requiresPeerCert() {
+-		if err := srv.zcuAuth.verifyPeerHandshake(phs.Rest); err != nil {
+-			clog.Trace("Rejected peer ZCU auth certificate", "err", err)
+-			return DiscProtocolError
+-		}
+-	}
+ 	c.caps, c.name = phs.Caps, phs.Name
+ 	err = srv.checkpoint(c, srv.checkpointAddPeer)
+ 	if err != nil {
+diff -ruN base/p2p/server_test.go rev/p2p/server_test.go
+--- base/p2p/server_test.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/p2p/server_test.go	2026-11-29 03:18:36.465376465 +0000
+@@ -23,8 +23,6 @@
+ 	"io"
+ 	"math/rand"
+ 	"net"
+-	"os"
+-	"path/filepath"
+ 	"reflect"
+ 	"testing"
+ 	"time"
+@@ -458,65 +456,16 @@
+ 	}
+ }
+ 
+-func TestServerSetupConnZCUNodeAuth(t *testing.T) {
+-	rootKey, rootPubPEM, validCertPEM := createSignedCertPEM(t)
+-	wrongRootKey, _, wrongCertPEM := createSignedCertPEM(t)
+-	_ = wrongRootKey
+-
+-	tempDir := t.TempDir()
+-	rootPath := filepath.Join(tempDir, "root.pem")
+-	if err := os.WriteFile(rootPath, rootPubPEM, 0o600); err != nil {
+-		t.Fatal(err)
+-	}
+-	validCert, err := parsePEMCertificate(validCertPEM)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	validRest, err := encodeZCUNodeAuthHandshake(validCert.Raw)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	wrongCert, err := parsePEMCertificate(wrongCertPEM)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	invalidRest, err := encodeZCUNodeAuthHandshake(wrongCert.Raw)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-
++func TestServerSetupConnZCUPublicPeering(t *testing.T) {
+ 	clientKey, srvKey := newkey(), newkey()
+ 	clientPub := &clientKey.PublicKey
+ 	tests := []struct {
+-		name         string
+-		rootPath     string
+-		rest         []rlp.RawValue
+-		wantCloseErr error
++		name string
++		rest []rlp.RawValue
+ 	}{
+-		{
+-			name:         "valid cert signed by root passes",
+-			rootPath:     rootPath,
+-			rest:         []rlp.RawValue{validRest},
+-			wantCloseErr: DiscUselessPeer,
+-		},
+-		{
+-			name:         "missing cert fails when root required",
+-			rootPath:     rootPath,
+-			wantCloseErr: DiscProtocolError,
+-		},
+-		{
+-			name:         "wrong root fails",
+-			rootPath:     rootPath,
+-			rest:         []rlp.RawValue{invalidRest},
+-			wantCloseErr: DiscProtocolError,
+-		},
+-		{
+-			name:         "missing root preserves open behavior",
+-			rest:         nil,
+-			wantCloseErr: DiscUselessPeer,
+-		},
++		{name: "no legacy certificate"},
++		{name: "malformed legacy extension", rest: []rlp.RawValue{rlp.RawValue([]byte{0x01, 0x02})}},
+ 	}
+-
+ 	for _, test := range tests {
+ 		t.Run(test.name, func(t *testing.T) {
+ 			cfg := Config{
+@@ -526,7 +475,9 @@
+ 				NoDiscovery: true,
+ 				Protocols:   []Protocol{discard},
+ 				Logger:      testlog.Logger(t, log.LvlTrace),
+-				ZCURootKey:  test.rootPath,
++				// A stale path must neither gate peers nor prevent startup.
++				ZCURootKey: "/does/not/exist/root.pem",
++				ZCUAuthKey: "/does/not/exist/node.pem",
+ 			}
+ 			tp := &setupTransport{
+ 				pubkey: clientPub,
+@@ -541,20 +492,19 @@
+ 				log:          cfg.Logger,
+ 			}
+ 			if err := srv.Start(); err != nil {
+-				t.Fatalf("couldn't start server: %v", err)
++				t.Fatalf("open public server rejected legacy config: %v", err)
+ 			}
+ 			defer srv.Stop()
+ 
+ 			p1, _ := net.Pipe()
+ 			srv.SetupConn(p1, inboundConn, nil)
+-			if !errors.Is(tp.closeErr, test.wantCloseErr) {
+-				t.Fatalf("close error mismatch: got %v want %v", tp.closeErr, test.wantCloseErr)
++			// The discard test protocol closes after the devp2p handshake. Any
++			// certificate-related DiscProtocolError here would be a regression.
++			if !errors.Is(tp.closeErr, DiscUselessPeer) {
++				t.Fatalf("public peer rejected: got %v want %v", tp.closeErr, DiscUselessPeer)
+ 			}
+ 		})
+ 	}
+-	if err := verifyPeerAuthCert(validCertPEM, &rootKey.PublicKey); err != nil {
+-		t.Fatalf("valid cert verification failed: %v", err)
+-	}
+ }
+ 
+ type setupTransport struct {
+diff -ruN base/p2p/transport_test.go rev/p2p/transport_test.go
+--- base/p2p/transport_test.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/p2p/transport_test.go	2026-11-29 03:19:19.193377993 +0000
+@@ -105,7 +105,7 @@
+ 	wg.Wait()
+ }
+ 
+-func TestProtocolHandshakeWithZCUNodeAuthRest(t *testing.T) {
++func TestProtocolHandshakeWithLegacyExtensions(t *testing.T) {
+ 	var (
+ 		prv0, _ = crypto.GenerateKey()
+ 		pub0    = crypto.FromECDSAPub(&prv0.PublicKey)[1:]
+@@ -113,21 +113,12 @@
+ 		pub1    = crypto.FromECDSAPub(&prv1.PublicKey)[1:]
+ 		wg      sync.WaitGroup
+ 	)
+-	_, _, cert0PEM := createSignedRSACertPEM(t, 4096)
+-	_, _, cert1PEM := createSignedRSACertPEM(t, 4096)
+-	cert0, err := parsePEMCertificate(cert0PEM)
++	// Legacy certificate extensions are opaque data now, never credentials.
++	rest0, err := rlp.EncodeToBytes([]string{"legacy-node-extension", "0"})
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	cert1, err := parsePEMCertificate(cert1PEM)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	rest0, err := encodeZCUNodeAuthHandshake(cert0.Raw)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	rest1, err := encodeZCUNodeAuthHandshake(cert1.Raw)
++	rest1, err := rlp.EncodeToBytes([]string{"legacy-node-extension", "1"})
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+diff -ruN base/p2p/zcu_auth.go rev/p2p/zcu_auth.go
+--- base/p2p/zcu_auth.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/p2p/zcu_auth.go	1970-01-01 00:00:00.000000000 +0000
+@@ -1,165 +0,0 @@
+-package p2p
+-
+-import (
+-	"crypto"
+-	"crypto/x509"
+-	"encoding/pem"
+-	"errors"
+-	"fmt"
+-	"os"
+-
+-	"github.com/ethereum/go-ethereum/rlp"
+-)
+-
+-const (
+-	zcuNodeAuthMarker  = "zcu-node-auth"
+-	zcuNodeAuthVersion = uint64(1)
+-)
+-
+-var (
+-	errMissingPeerAuthCert   = errors.New("missing peer auth certificate")
+-	errMalformedPeerAuthCert = errors.New("malformed peer auth certificate")
+-	errInvalidPeerAuthCert   = errors.New("invalid peer auth certificate")
+-)
+-
+-type zcuNodeAuthHandshake struct {
+-	Marker  string
+-	Version uint64
+-	Cert    []byte
+-}
+-
+-type zcuNodeAuth struct {
+-	rootKey   crypto.PublicKey
+-	handshake rlp.RawValue
+-}
+-
+-func newZCUNodeAuth(rootKeyPath, authCertPath string) (*zcuNodeAuth, error) {
+-	auth := new(zcuNodeAuth)
+-	if rootKeyPath != "" {
+-		rootKey, err := loadZCURootPublicKey(rootKeyPath)
+-		if err != nil {
+-			return nil, err
+-		}
+-		auth.rootKey = rootKey
+-	}
+-	if authCertPath != "" {
+-		certDER, err := loadZCUAuthCertDER(authCertPath)
+-		if err != nil {
+-			return nil, err
+-		}
+-		handshake, err := encodeZCUNodeAuthHandshake(certDER)
+-		if err != nil {
+-			return nil, err
+-		}
+-		auth.handshake = handshake
+-	}
+-	return auth, nil
+-}
+-
+-func (a *zcuNodeAuth) requiresPeerCert() bool {
+-	return a != nil && a.rootKey != nil
+-}
+-
+-func (a *zcuNodeAuth) verifyPeerHandshake(rest []rlp.RawValue) error {
+-	if !a.requiresPeerCert() {
+-		return nil
+-	}
+-	hs, found, err := decodeZCUNodeAuthHandshake(rest)
+-	if err != nil {
+-		return errMalformedPeerAuthCert
+-	}
+-	if !found || len(hs.Cert) == 0 {
+-		return errMissingPeerAuthCert
+-	}
+-	if err := verifyPeerAuthCert(hs.Cert, a.rootKey); err != nil {
+-		return err
+-	}
+-	return nil
+-}
+-
+-func loadZCUAuthCertDER(path string) ([]byte, error) {
+-	pemBytes, err := os.ReadFile(path)
+-	if err != nil {
+-		return nil, fmt.Errorf("failed to read zcu auth certificate %q: %w", path, err)
+-	}
+-	cert, err := parsePEMCertificate(pemBytes)
+-	if err != nil {
+-		return nil, fmt.Errorf("failed to parse zcu auth certificate %q: %w", path, err)
+-	}
+-	return cert.Raw, nil
+-}
+-
+-func loadZCURootPublicKey(path string) (crypto.PublicKey, error) {
+-	pemBytes, err := os.ReadFile(path)
+-	if err != nil {
+-		return nil, fmt.Errorf("failed to read zcu root public key %q: %w", path, err)
+-	}
+-	block, _ := pem.Decode(pemBytes)
+-	if block == nil {
+-		return nil, fmt.Errorf("failed to parse zcu root public key %q: missing PEM block", path)
+-	}
+-	pubKey, err := x509.ParsePKIXPublicKey(block.Bytes)
+-	if err != nil {
+-		return nil, fmt.Errorf("failed to parse zcu root public key %q: %w", path, err)
+-	}
+-	return pubKey, nil
+-}
+-
+-func encodeZCUNodeAuthHandshake(certDER []byte) (rlp.RawValue, error) {
+-	payload := zcuNodeAuthHandshake{
+-		Marker:  zcuNodeAuthMarker,
+-		Version: zcuNodeAuthVersion,
+-		// Encode the certificate in DER to keep the devp2p base handshake below
+-		// baseProtocolMaxMsgSize while continuing to accept PEM certificate files.
+-		Cert: certDER,
+-	}
+-	encoded, err := rlp.EncodeToBytes(&payload)
+-	if err != nil {
+-		return nil, err
+-	}
+-	return rlp.RawValue(encoded), nil
+-}
+-
+-func decodeZCUNodeAuthHandshake(rest []rlp.RawValue) (*zcuNodeAuthHandshake, bool, error) {
+-	for _, raw := range rest {
+-		var payload zcuNodeAuthHandshake
+-		if err := rlp.DecodeBytes(raw, &payload); err != nil {
+-			continue
+-		}
+-		if payload.Marker != zcuNodeAuthMarker {
+-			continue
+-		}
+-		if payload.Version != zcuNodeAuthVersion {
+-			return nil, true, fmt.Errorf("unsupported zcu node auth version %d", payload.Version)
+-		}
+-		return &payload, true, nil
+-	}
+-	return nil, false, nil
+-}
+-
+-func verifyPeerAuthCert(certPEM []byte, rootKey crypto.PublicKey) error {
+-	cert, err := parseCertificate(certPEM)
+-	if err != nil {
+-		return errMalformedPeerAuthCert
+-	}
+-	root := &x509.Certificate{PublicKey: rootKey}
+-	if err := root.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature); err != nil {
+-		return errInvalidPeerAuthCert
+-	}
+-	return nil
+-}
+-
+-func parsePEMCertificate(certPEM []byte) (*x509.Certificate, error) {
+-	block, _ := pem.Decode(certPEM)
+-	if block == nil || block.Type != "CERTIFICATE" {
+-		return nil, errors.New("missing certificate PEM block")
+-	}
+-	return x509.ParseCertificate(block.Bytes)
+-}
+-
+-func parseCertificate(certBytes []byte) (*x509.Certificate, error) {
+-	if cert, err := x509.ParseCertificate(certBytes); err == nil {
+-		return cert, nil
+-	}
+-	return parsePEMCertificate(certBytes)
+-}
+diff -ruN base/p2p/zcu_auth_test.go rev/p2p/zcu_auth_test.go
+--- base/p2p/zcu_auth_test.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/p2p/zcu_auth_test.go	1970-01-01 00:00:00.000000000 +0000
+@@ -1,240 +0,0 @@
+-package p2p
+-
+-import (
+-	"bytes"
+-	"crypto/ecdsa"
+-	"crypto/elliptic"
+-	"crypto/rand"
+-	"crypto/rsa"
+-	"crypto/x509"
+-	"crypto/x509/pkix"
+-	"encoding/pem"
+-	"math/big"
+-	"os"
+-	"path/filepath"
+-	"testing"
+-	"time"
+-
+-	"github.com/ethereum/go-ethereum/rlp"
+-)
+-
+-func TestVerifyPeerAuthCert(t *testing.T) {
+-	rootKey, rootPubPEM, signedCertPEM := createSignedCertPEM(t)
+-	wrongRootKey, _, _ := createSignedCertPEM(t)
+-
+-	if err := verifyPeerAuthCert(signedCertPEM, &rootKey.PublicKey); err != nil {
+-		t.Fatalf("valid cert rejected: %v", err)
+-	}
+-	if err := verifyPeerAuthCert(signedCertPEM, &wrongRootKey.PublicKey); err != errInvalidPeerAuthCert {
+-		t.Fatalf("wrong root mismatch: got %v want %v", err, errInvalidPeerAuthCert)
+-	}
+-	if err := verifyPeerAuthCert([]byte("not a cert"), &rootKey.PublicKey); err != errMalformedPeerAuthCert {
+-		t.Fatalf("malformed cert mismatch: got %v want %v", err, errMalformedPeerAuthCert)
+-	}
+-
+-	tempDir := t.TempDir()
+-	rootPath := filepath.Join(tempDir, "root.pem")
+-	if err := os.WriteFile(rootPath, rootPubPEM, 0o600); err != nil {
+-		t.Fatal(err)
+-	}
+-	authPath := filepath.Join(tempDir, "auth.pem")
+-	if err := os.WriteFile(authPath, signedCertPEM, 0o600); err != nil {
+-		t.Fatal(err)
+-	}
+-	auth, err := newZCUNodeAuth(rootPath, authPath)
+-	if err != nil {
+-		t.Fatalf("newZCUNodeAuth failed: %v", err)
+-	}
+-	if !auth.requiresPeerCert() {
+-		t.Fatal("expected root key to require peer cert")
+-	}
+-}
+-
+-func TestZCUNodeAuthHandshakeEncoding(t *testing.T) {
+-	_, _, certPEM := createSignedCertPEM(t)
+-	cert, err := parsePEMCertificate(certPEM)
+-	if err != nil {
+-		t.Fatalf("parse PEM failed: %v", err)
+-	}
+-
+-	raw, err := encodeZCUNodeAuthHandshake(cert.Raw)
+-	if err != nil {
+-		t.Fatalf("encode failed: %v", err)
+-	}
+-	decoded, found, err := decodeZCUNodeAuthHandshake([]rlp.RawValue{raw})
+-	if err != nil {
+-		t.Fatalf("decode failed: %v", err)
+-	}
+-	if !found {
+-		t.Fatal("expected handshake extension to be found")
+-	}
+-	if decoded.Marker != zcuNodeAuthMarker || decoded.Version != zcuNodeAuthVersion || !bytes.Equal(decoded.Cert, cert.Raw) {
+-		t.Fatalf("decoded handshake mismatch: %+v", decoded)
+-	}
+-}
+-
+-func TestZCUNodeAuthVerifyPeerHandshake(t *testing.T) {
+-	rootKey, rootPubPEM, certPEM := createSignedCertPEM(t)
+-	tempDir := t.TempDir()
+-	rootPath := filepath.Join(tempDir, "root.pem")
+-	if err := os.WriteFile(rootPath, rootPubPEM, 0o600); err != nil {
+-		t.Fatal(err)
+-	}
+-	auth, err := newZCUNodeAuth(rootPath, "")
+-	if err != nil {
+-		t.Fatalf("newZCUNodeAuth failed: %v", err)
+-	}
+-	cert, err := parsePEMCertificate(certPEM)
+-	if err != nil {
+-		t.Fatalf("parse PEM failed: %v", err)
+-	}
+-	raw, err := encodeZCUNodeAuthHandshake(cert.Raw)
+-	if err != nil {
+-		t.Fatalf("encode failed: %v", err)
+-	}
+-	if err := auth.verifyPeerHandshake([]rlp.RawValue{raw}); err != nil {
+-		t.Fatalf("verify peer handshake failed: %v", err)
+-	}
+-	if err := auth.verifyPeerHandshake(nil); err != errMissingPeerAuthCert {
+-		t.Fatalf("missing cert mismatch: got %v want %v", err, errMissingPeerAuthCert)
+-	}
+-	if err := auth.verifyPeerHandshake([]rlp.RawValue{rlp.RawValue([]byte{0x01, 0x02})}); err != errMissingPeerAuthCert {
+-		t.Fatalf("unknown rest mismatch: got %v want %v", err, errMissingPeerAuthCert)
+-	}
+-	legacyPEM, err := rlp.EncodeToBytes(&zcuNodeAuthHandshake{Marker: zcuNodeAuthMarker, Version: zcuNodeAuthVersion, Cert: certPEM})
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	if err := auth.verifyPeerHandshake([]rlp.RawValue{legacyPEM}); err != nil {
+-		t.Fatalf("legacy PEM handshake rejected: %v", err)
+-	}
+-	malformed, err := rlp.EncodeToBytes(&zcuNodeAuthHandshake{Marker: zcuNodeAuthMarker, Version: zcuNodeAuthVersion, Cert: []byte("bad")})
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	if err := auth.verifyPeerHandshake([]rlp.RawValue{malformed}); err != errMalformedPeerAuthCert {
+-		t.Fatalf("malformed handshake mismatch: got %v want %v", err, errMalformedPeerAuthCert)
+-	}
+-	wrongRootKey, _, _ := createSignedCertPEM(t)
+-	if err := verifyPeerAuthCert(certPEM, &wrongRootKey.PublicKey); err != errInvalidPeerAuthCert {
+-		t.Fatalf("wrong root mismatch: got %v want %v", err, errInvalidPeerAuthCert)
+-	}
+-	if err := verifyPeerAuthCert(certPEM, &rootKey.PublicKey); err != nil {
+-		t.Fatalf("valid root verify failed: %v", err)
+-	}
+-}
+-
+-func TestZCUNodeAuthHandshakeEncodingFitsBaseProtocolLimit(t *testing.T) {
+-	_, _, certPEM := createSignedRSACertPEM(t, 4096)
+-	cert, err := parsePEMCertificate(certPEM)
+-	if err != nil {
+-		t.Fatalf("parse PEM failed: %v", err)
+-	}
+-	raw, err := encodeZCUNodeAuthHandshake(cert.Raw)
+-	if err != nil {
+-		t.Fatalf("encode failed: %v", err)
+-	}
+-	handshake := &protoHandshake{
+-		Version: baseProtocolVersion,
+-		Name:    "zcu-test",
+-		ID:      make([]byte, 64),
+-		Rest:    []rlp.RawValue{raw},
+-	}
+-	encoded, err := rlp.EncodeToBytes(handshake)
+-	if err != nil {
+-		t.Fatalf("handshake encode failed: %v", err)
+-	}
+-	if size := uint32(len(encoded)); size > baseProtocolMaxMsgSize {
+-		t.Fatalf("handshake size %d exceeds limit %d", size, baseProtocolMaxMsgSize)
+-	}
+-}
+-
+-func createSignedCertPEM(t *testing.T) (*ecdsa.PrivateKey, []byte, []byte) {
+-	t.Helper()
+-
+-	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	nodeKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-
+-	rootTemplate := &x509.Certificate{
+-		SerialNumber:          big.NewInt(1),
+-		Subject:               pkix.Name{CommonName: "zcu-root"},
+-		NotBefore:             time.Now().Add(-time.Hour),
+-		NotAfter:              time.Now().Add(time.Hour),
+-		KeyUsage:              x509.KeyUsageCertSign,
+-		IsCA:                  true,
+-		BasicConstraintsValid: true,
+-	}
+-	if _, err := x509.CreateCertificate(rand.Reader, rootTemplate, rootTemplate, &rootKey.PublicKey, rootKey); err != nil {
+-		t.Fatal(err)
+-	}
+-	rootPubDER, err := x509.MarshalPKIXPublicKey(&rootKey.PublicKey)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	rootPubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: rootPubDER})
+-
+-	nodeTemplate := &x509.Certificate{
+-		SerialNumber: big.NewInt(2),
+-		Subject:      pkix.Name{CommonName: "zcu-node"},
+-		NotBefore:    time.Now().Add(-time.Hour),
+-		NotAfter:     time.Now().Add(time.Hour),
+-	}
+-	nodeDER, err := x509.CreateCertificate(rand.Reader, nodeTemplate, rootTemplate, &nodeKey.PublicKey, rootKey)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	nodePEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: nodeDER})
+-
+-	return rootKey, rootPubPEM, nodePEM
+-}
+-
+-func createSignedRSACertPEM(t *testing.T, bits int) (*rsa.PrivateKey, []byte, []byte) {
+-	t.Helper()
+-
+-	rootKey, err := rsa.GenerateKey(rand.Reader, bits)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	nodeKey, err := rsa.GenerateKey(rand.Reader, bits)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-
+-	rootTemplate := &x509.Certificate{
+-		SerialNumber:          big.NewInt(1),
+-		Subject:               pkix.Name{CommonName: "zcu-root-rsa"},
+-		NotBefore:             time.Now().Add(-time.Hour),
+-		NotAfter:              time.Now().Add(time.Hour),
+-		KeyUsage:              x509.KeyUsageCertSign,
+-		IsCA:                  true,
+-		BasicConstraintsValid: true,
+-	}
+-	if _, err := x509.CreateCertificate(rand.Reader, rootTemplate, rootTemplate, &rootKey.PublicKey, rootKey); err != nil {
+-		t.Fatal(err)
+-	}
+-	rootPubDER, err := x509.MarshalPKIXPublicKey(&rootKey.PublicKey)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	rootPubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: rootPubDER})
+-
+-	nodeTemplate := &x509.Certificate{
+-		SerialNumber: big.NewInt(2),
+-		Subject:      pkix.Name{CommonName: "zcu-node-rsa"},
+-		NotBefore:    time.Now().Add(-time.Hour),
+-		NotAfter:     time.Now().Add(time.Hour),
+-	}
+-	nodeDER, err := x509.CreateCertificate(rand.Reader, nodeTemplate, rootTemplate, &nodeKey.PublicKey, rootKey)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	nodePEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: nodeDER})
+-
+-	return rootKey, rootPubPEM, nodePEM
+-}
+diff -ruN base/p2p/zcu_review2_security_test.go rev/p2p/zcu_review2_security_test.go
+--- base/p2p/zcu_review2_security_test.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/p2p/zcu_review2_security_test.go	2026-11-29 03:27:08.626394782 +0000
+@@ -0,0 +1,24 @@
++package p2p
++
++import (
++	"bytes"
++	"testing"
++)
++
++func TestZCUPingResponsesUseBoundedQueue(t *testing.T) {
++	p := &Peer{pingRecv: make(chan struct{}, 16), closed: make(chan struct{})}
++	for i := 0; i < cap(p.pingRecv); i++ {
++		if err := p.handle(Msg{Code: pingMsg, Payload: bytes.NewReader(nil)}); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if got := len(p.pingRecv); got != 16 {
++		t.Fatalf("queued pings = %d, want bounded queue capacity 16", got)
++	}
++	// A full queue waits for the tracked ping loop or peer shutdown; it never
++	// launches one goroutine per inbound ping as the vulnerable code did.
++	close(p.closed)
++	if err := p.handle(Msg{Code: pingMsg, Payload: bytes.NewReader(nil)}); err != nil {
++		t.Fatal(err)
++	}
++}
+diff -ruN base/params/config.go rev/params/config.go
+--- base/params/config.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/params/config.go	2026-11-29 03:27:01.030394510 +0000
+@@ -270,16 +270,16 @@
+ 	//
+ 	// This configuration is intentionally not using keyed fields to force anyone
+ 	// adding flags to the config to also have to set these fields.
+-	AllEthashProtocolChanges = &ChainConfig{big.NewInt(1337), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, false, new(EthashConfig), nil, nil}
++	AllEthashProtocolChanges = &ChainConfig{big.NewInt(1337), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, false, new(EthashConfig), nil, nil, nil, common.Address{}, nil, nil}
+ 
+ 	// AllCliqueProtocolChanges contains every protocol change (EIPs) introduced
+ 	// and accepted by the Ethereum core developers into the Clique consensus.
+ 	//
+ 	// This configuration is intentionally not using keyed fields to force anyone
+ 	// adding flags to the config to also have to set these fields.
+-	AllCliqueProtocolChanges = &ChainConfig{big.NewInt(1337), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, nil, nil, false, nil, &CliqueConfig{Period: 0, Epoch: 30000}, nil}
++	AllCliqueProtocolChanges = &ChainConfig{big.NewInt(1337), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, nil, nil, false, nil, &CliqueConfig{Period: 0, Epoch: 30000}, nil, nil, common.Address{}, nil, nil}
+ 
+-	TestChainConfig = &ChainConfig{big.NewInt(1), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, false, new(EthashConfig), nil, nil}
++	TestChainConfig = &ChainConfig{big.NewInt(1), big.NewInt(0), nil, false, big.NewInt(0), common.Hash{}, big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), big.NewInt(0), nil, nil, nil, nil, false, new(EthashConfig), nil, nil, nil, common.Address{}, nil, nil}
+ 	TestRules       = TestChainConfig.Rules(new(big.Int), false)
+ )
+ 
+@@ -386,6 +386,14 @@
+ 	Ethash *EthashConfig `json:"ethash,omitempty"`
+ 	Clique *CliqueConfig `json:"clique,omitempty"`
+ 	Scrypt *ScryptConfig `json:"scrypt,omitempty"`
++
++	// ZCUUpgradeBlock schedules the combined Scrypt upgrade. Nil disables it.
++	// A *big.Int field ending in Block is discovered by core/forkid. All three
++	// parameters are mandatory with a schedule; there is no mainnet fallback.
++	ZCUUpgradeBlock         *big.Int       `json:"zcuUpgradeBlock,omitempty"`
++	ZCUUpgradeCoinbase      common.Address `json:"zcuUpgradeCoinbase,omitempty"`
++	ZCUUpgradeReward        *big.Int       `json:"zcuUpgradeReward,omitempty"`
++	ZCUUpgradeTargetSpacing *uint64        `json:"zcuUpgradeTargetSpacing,omitempty"`
+ }
+ 
+ // EthashConfig is the consensus engine configs for proof-of-work based sealing.
+@@ -423,6 +431,9 @@
+ // RequiredCoinbase returns the configured required coinbase address for the
+ // given block number, if one is active for the chain.
+ func (c *ChainConfig) RequiredCoinbase(num *big.Int) (common.Address, bool) {
++	if c.IsZCUMainnetUpgradeActive(num) {
++		return c.ZCUUpgradeCoinbase, true
++	}
+ 	if c == nil || c.Scrypt == nil || num == nil {
+ 		return common.Address{}, false
+ 	}
+@@ -470,6 +481,13 @@
+ 	default:
+ 		banner += "Consensus: unknown\n"
+ 	}
++	if c.ZCUUpgradeBlock != nil {
++		spacing := "unconfigured"
++		if c.ZCUUpgradeTargetSpacing != nil {
++			spacing = fmt.Sprintf("%d seconds", *c.ZCUUpgradeTargetSpacing)
++		}
++		banner += fmt.Sprintf("ZCU combined upgrade: %v (coinbase %s, reward %v, spacing %s)\n", c.ZCUUpgradeBlock, c.ZCUUpgradeCoinbase, c.ZCUUpgradeReward, spacing)
++	}
+ 	banner += "\n"
+ 
+ 	// Create a list of forks with a short description of them. Forks that only
+@@ -631,6 +649,27 @@
+ // CheckConfigForkOrder checks that we don't "skip" any forks, geth isn't pluggable enough
+ // to guarantee that forks can be implemented in a different order than on official networks
+ func (c *ChainConfig) CheckConfigForkOrder() error {
++	hasZCUParameters := c.ZCUUpgradeCoinbase != (common.Address{}) || c.ZCUUpgradeReward != nil || c.ZCUUpgradeTargetSpacing != nil
++	if c.ZCUUpgradeBlock == nil && hasZCUParameters {
++		return fmt.Errorf("ZCU upgrade parameters require zcuUpgradeBlock")
++	}
++	if c.ZCUUpgradeBlock != nil {
++		if c.Scrypt == nil || c.Ethash != nil || c.Clique != nil {
++			return fmt.Errorf("zcuUpgradeBlock requires an exclusively Scrypt chain")
++		}
++		if !c.ZCUUpgradeBlock.IsUint64() || c.ZCUUpgradeBlock.Sign() <= 0 {
++			return fmt.Errorf("zcuUpgradeBlock must be a positive uint64 block height")
++		}
++		if c.ZCUUpgradeCoinbase == (common.Address{}) {
++			return fmt.Errorf("zcuUpgradeCoinbase is required with zcuUpgradeBlock")
++		}
++		if c.ZCUUpgradeReward == nil || c.ZCUUpgradeReward.Sign() <= 0 {
++			return fmt.Errorf("zcuUpgradeReward must be positive with zcuUpgradeBlock")
++		}
++		if c.ZCUUpgradeTargetSpacing == nil || *c.ZCUUpgradeTargetSpacing == 0 {
++			return fmt.Errorf("zcuUpgradeTargetSpacing must be positive with zcuUpgradeBlock")
++		}
++	}
+ 	type fork struct {
+ 		name     string
+ 		block    *big.Int
+@@ -678,6 +717,12 @@
+ }
+ 
+ func (c *ChainConfig) checkCompatible(newcfg *ChainConfig, head *big.Int) *ConfigCompatError {
++	if isForkIncompatible(c.ZCUUpgradeBlock, newcfg.ZCUUpgradeBlock, head) {
++		return newCompatError("ZCU upgrade fork block", c.ZCUUpgradeBlock, newcfg.ZCUUpgradeBlock)
++	}
++	if (isForked(c.ZCUUpgradeBlock, head) || isForked(newcfg.ZCUUpgradeBlock, head)) && !zcuUpgradeParametersEqual(c, newcfg) {
++		return newCompatError("ZCU upgrade parameters", c.ZCUUpgradeBlock, newcfg.ZCUUpgradeBlock)
++	}
+ 	if isForkIncompatible(c.HomesteadBlock, newcfg.HomesteadBlock, head) {
+ 		return newCompatError("Homestead fork block", c.HomesteadBlock, newcfg.HomesteadBlock)
+ 	}
+diff -ruN base/params/version.go rev/params/version.go
+--- base/params/version.go	2026-06-05 03:15:45.000000000 +0000
++++ rev/params/version.go	2026-11-29 03:27:00.310394484 +0000
+@@ -21,10 +21,10 @@
+ )
+ 
+ const (
+-	VersionMajor = 1        // Major version component of the current release
+-	VersionMinor = 10       // Minor version component of the current release
+-	VersionPatch = 26       // Patch version component of the current release
+-	VersionMeta  = "stable" // Version metadata to append to the version string
++	VersionMajor = 1             // Major version component of the current release
++	VersionMinor = 10            // Minor version component of the current release
++	VersionPatch = 26            // Patch version component of the current release
++	VersionMeta  = "zcu-review2" // Review candidate only; no activation scheduled
+ )
+ 
+ // Version holds the textual version string.
+diff -ruN base/params/zcu_mainnet_upgrade.go rev/params/zcu_mainnet_upgrade.go
+--- base/params/zcu_mainnet_upgrade.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/params/zcu_mainnet_upgrade.go	2026-11-29 03:20:41.073380922 +0000
+@@ -0,0 +1,60 @@
++package params
++
++import (
++	"crypto/sha256"
++	"encoding/binary"
++	"math/big"
++
++	"github.com/ethereum/go-ethereum/common"
++)
++
++const ZCUMainnetChainID = uint64(90031273)
++
++var (
++	// Proposed mainnet values are available for explicitly constructing mainnet
++	// configuration, but are never used as fallbacks by consensus.
++	ZCUMainnetUpgradeCoinbaseAddress = common.HexToAddress("0xa17442a688d38875063f46fd3ae2ba2f2e4a8c82")
++	ZCUMainnetUpgradeReward          = new(big.Int).Mul(big.NewInt(3533333333), big.NewInt(1e10))
++	ZCUMainnetUpgradeTargetSpacing   = uint64(30)
++)
++
++// IsZCUMainnetUpgradeActive retains its candidate API name but is explicitly
++// scheduled per Scrypt chain, including private rehearsal chains. Incomplete
++// parameters disable activation and are rejected by CheckConfigForkOrder.
++func (c *ChainConfig) IsZCUMainnetUpgradeActive(num *big.Int) bool {
++	return c != nil && c.Scrypt != nil && c.Ethash == nil && c.Clique == nil &&
++		c.ZCUUpgradeBlock != nil && c.ZCUUpgradeBlock.IsUint64() && c.ZCUUpgradeBlock.Sign() > 0 &&
++		c.ZCUUpgradeCoinbase != (common.Address{}) && c.ZCUUpgradeReward != nil && c.ZCUUpgradeReward.Sign() > 0 &&
++		c.ZCUUpgradeTargetSpacing != nil && *c.ZCUUpgradeTargetSpacing > 0 &&
++		num != nil && num.IsUint64() && num.Cmp(c.ZCUUpgradeBlock) >= 0
++}
++
++// ZCUUpgradeParametersChecksum binds all configured economics into the peer
++// fork checksum at activation. Before activation EIP-2124 future-fork behavior
++// remains unchanged; afterwards same-height/different-parameter peers separate.
++func (c *ChainConfig) ZCUUpgradeParametersChecksum() uint64 {
++	if c == nil || c.ZCUUpgradeBlock == nil || c.ZCUUpgradeReward == nil || c.ZCUUpgradeTargetSpacing == nil {
++		return 0
++	}
++	payload := make([]byte, 0, 20+len(c.ZCUUpgradeReward.Bytes())+8)
++	payload = append(payload, c.ZCUUpgradeCoinbase.Bytes()...)
++	payload = append(payload, c.ZCUUpgradeReward.Bytes()...)
++	var spacing [8]byte
++	binary.BigEndian.PutUint64(spacing[:], *c.ZCUUpgradeTargetSpacing)
++	payload = append(payload, spacing[:]...)
++	digest := sha256.Sum256(payload)
++	return binary.BigEndian.Uint64(digest[:8])
++}
++
++func zcuUpgradeParametersEqual(a, b *ChainConfig) bool {
++	if a == nil || b == nil || a.ZCUUpgradeCoinbase != b.ZCUUpgradeCoinbase {
++		return false
++	}
++	if !configNumEqual(a.ZCUUpgradeReward, b.ZCUUpgradeReward) {
++		return false
++	}
++	if a.ZCUUpgradeTargetSpacing == nil || b.ZCUUpgradeTargetSpacing == nil {
++		return a.ZCUUpgradeTargetSpacing == nil && b.ZCUUpgradeTargetSpacing == nil
++	}
++	return *a.ZCUUpgradeTargetSpacing == *b.ZCUUpgradeTargetSpacing
++}
+diff -ruN base/params/zcu_upgrade_config_test.go rev/params/zcu_upgrade_config_test.go
+--- base/params/zcu_upgrade_config_test.go	1970-01-01 00:00:00.000000000 +0000
++++ rev/params/zcu_upgrade_config_test.go	2026-11-29 03:21:19.388382292 +0000
+@@ -0,0 +1,108 @@
++package params
++
++import (
++	"encoding/json"
++	"math/big"
++	"testing"
++)
++
++func TestZCUUpgradeScheduleDisabledByDefault(t *testing.T) {
++	c := &ChainConfig{ChainID: big.NewInt(90031273), Scrypt: &ScryptConfig{}}
++	for _, height := range []int64{68919, 68920, 999999999} {
++		if c.IsZCUMainnetUpgradeActive(big.NewInt(height)) {
++			t.Fatalf("unscheduled upgrade active at %d", height)
++		}
++	}
++}
++
++func TestZCUUpgradePrivateScheduleBoundaryAndJSON(t *testing.T) {
++	spacing := uint64(30)
++	c := &ChainConfig{ChainID: big.NewInt(31273), Scrypt: &ScryptConfig{}, ZCUUpgradeBlock: big.NewInt(5), ZCUUpgradeCoinbase: ZCUMainnetUpgradeCoinbaseAddress, ZCUUpgradeReward: big.NewInt(7), ZCUUpgradeTargetSpacing: &spacing}
++	raw, err := json.Marshal(c)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var decoded ChainConfig
++	if err := json.Unmarshal(raw, &decoded); err != nil {
++		t.Fatal(err)
++	}
++	for _, tc := range []struct {
++		height int64
++		active bool
++	}{{4, false}, {5, true}, {6, true}} {
++		if got := decoded.IsZCUMainnetUpgradeActive(big.NewInt(tc.height)); got != tc.active {
++			t.Fatalf("height %d active=%v", tc.height, got)
++		}
++	}
++	if got, ok := decoded.RequiredCoinbase(big.NewInt(5)); !ok || got != ZCUMainnetUpgradeCoinbaseAddress {
++		t.Fatalf("private reward destination %s, %v", got, ok)
++	}
++
++}
++
++func TestZCUUpgradeScheduleCompatibility(t *testing.T) {
++	for _, tc := range []struct {
++		old, next *big.Int
++		head      uint64
++		conflict  bool
++		rewind    uint64
++	}{
++		{nil, big.NewInt(5), 4, false, 0}, {big.NewInt(5), big.NewInt(6), 4, false, 0},
++		{nil, big.NewInt(5), 5, true, 4}, {big.NewInt(5), nil, 5, true, 4},
++		{big.NewInt(5), big.NewInt(6), 6, true, 4}, {big.NewInt(5), big.NewInt(5), 6, false, 0},
++	} {
++		old := &ChainConfig{ZCUUpgradeBlock: tc.old}
++		next := &ChainConfig{ZCUUpgradeBlock: tc.next}
++		err := old.CheckCompatible(next, tc.head)
++		if (err != nil) != tc.conflict {
++			t.Fatalf("schedule %v -> %v at %d: %v", tc.old, tc.next, tc.head, err)
++		}
++		if err != nil && (err.What != "ZCU upgrade fork block" || err.RewindTo != tc.rewind) {
++			t.Fatalf("wrong conflict: %v", err)
++		}
++	}
++}
++
++func TestZCUUpgradeParameterCompatibility(t *testing.T) {
++	spacing := uint64(30)
++	base := &ChainConfig{ZCUUpgradeBlock: big.NewInt(5), ZCUUpgradeCoinbase: ZCUMainnetUpgradeCoinbaseAddress, ZCUUpgradeReward: big.NewInt(7), ZCUUpgradeTargetSpacing: &spacing}
++	changed := *base
++	changed.ZCUUpgradeReward = big.NewInt(8)
++	if err := base.CheckCompatible(&changed, 4); err != nil {
++		t.Fatalf("future parameter change rejected before activation: %v", err)
++	}
++	if err := base.CheckCompatible(&changed, 5); err == nil || err.What != "ZCU upgrade parameters" {
++		t.Fatalf("active parameter conflict = %v", err)
++	}
++}
++
++func TestZCUUpgradeRequiresCompletePerChainParameters(t *testing.T) {
++	spacing := uint64(30)
++	for _, c := range []*ChainConfig{
++		{Scrypt: &ScryptConfig{}, ZCUUpgradeBlock: big.NewInt(5)},
++		{Scrypt: &ScryptConfig{}, ZCUUpgradeBlock: big.NewInt(5), ZCUUpgradeCoinbase: ZCUMainnetUpgradeCoinbaseAddress},
++		{Scrypt: &ScryptConfig{}, ZCUUpgradeBlock: big.NewInt(5), ZCUUpgradeCoinbase: ZCUMainnetUpgradeCoinbaseAddress, ZCUUpgradeReward: big.NewInt(7)},
++		{Scrypt: &ScryptConfig{}, ZCUUpgradeCoinbase: ZCUMainnetUpgradeCoinbaseAddress, ZCUUpgradeReward: big.NewInt(7), ZCUUpgradeTargetSpacing: &spacing},
++	} {
++		if err := c.CheckConfigForkOrder(); err == nil {
++			t.Fatalf("accepted incomplete ZCU upgrade config: %+v", c)
++		}
++		if c.IsZCUMainnetUpgradeActive(big.NewInt(5)) {
++			t.Fatal("incomplete config activated with a mainnet fallback")
++		}
++	}
++}
++
++func TestZCUUpgradeInvalidScheduleRejected(t *testing.T) {
++	for _, height := range []*big.Int{big.NewInt(-1), big.NewInt(0), new(big.Int).Lsh(big.NewInt(1), 64)} {
++		c := &ChainConfig{Scrypt: &ScryptConfig{}, ZCUUpgradeBlock: height}
++		if c.CheckConfigForkOrder() == nil {
++			t.Fatalf("accepted invalid height %v", height)
++		}
++	}
++	c := *AllEthashProtocolChanges
++	c.ZCUUpgradeBlock = big.NewInt(5)
++	if c.CheckConfigForkOrder() == nil {
++		t.Fatal("accepted ZCU fork on non-Scrypt chain")
++	}
++}
